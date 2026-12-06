@@ -216,22 +216,64 @@ export function pickTierMetadata(json: Record<string, unknown>): TierMetadata {
   };
 }
 
+const SAFE_DATA_MEDIA_PREFIX =
+  /^data:(?:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)|(?:audio|video)\/[a-z0-9.+-]+)[;,]/i;
+
+const UNSAFE_SVG_MARKUP =
+  /<(?:[a-z0-9_-]+:)?(?:script|foreignObject|iframe|object|embed|image|use|style|set|animate|animateTransform|animateMotion|animateColor|handler|listener|a)\b|<[a-z0-9_-]+:|\b(?:on[a-z]+|href|src)\s*=|url\s*\(|@import|<!doctype|<\?xml-stylesheet/iu;
+
+function svgDataUriMarkup(uri: string): string | null {
+  const match = /^data:image\/svg\+xml([^,]*),([\s\S]*)$/i.exec(uri);
+  if (!match) return null;
+  try {
+    return match[1]
+      .toLowerCase()
+      .split(";")
+      .includes("base64")
+      ? decodeBase64Utf8(match[2])
+      : decodeURIComponent(match[2]);
+  } catch {
+    return null;
+  }
+}
+
+function isSafeSvgDataUri(uri: string): boolean {
+  const markup = svgDataUriMarkup(uri);
+  return markup !== null && !UNSAFE_SVG_MARKUP.test(markup);
+}
+
+function isSafeDataMediaUri(uri: string): boolean {
+  if (SAFE_DATA_MEDIA_PREFIX.test(uri)) return true;
+  if (/^data:image\/svg\+xml/i.test(uri)) return isSafeSvgDataUri(uri);
+  return false;
+}
+
+function isSafeHttpsUrl(uri: string): boolean {
+  try {
+    return new URL(uri).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function safeIpfsMediaPath(uri: string): string | null {
+  if (/\s/.test(uri)) return null;
+  const path =
+    ipfsAssetPath(uri) ?? (isIpfsCid(uri.split("/")[0]) ? uri : null);
+  if (!path || path.includes("..") || !isIpfsCid(path.split("/")[0])) {
+    return null;
+  }
+  return path;
+}
+
 /** Whether a tier media value uses an immutable or browser-loadable URI form. */
 export function isSafeTierMediaUri(value: string): boolean {
   const uri = value.trim();
   if (!uri || /\s/.test(uri)) return false;
 
-  const ipfsPath = ipfsAssetPath(uri);
-  if (ipfsPath && isIpfsCid(ipfsPath.split("/")[0])) return true;
-  if (isIpfsCid(uri.split("/")[0])) return true;
-  if (/^data:(image|audio|video)\/[a-z0-9.+-]+[;,]/i.test(uri)) return true;
-
-  try {
-    const url = new URL(uri);
-    return url.protocol === "https:" || url.protocol === "http:";
-  } catch {
-    return false;
-  }
+  if (safeIpfsMediaPath(uri)) return true;
+  if (/^data:/i.test(uri)) return isSafeDataMediaUri(uri);
+  return isSafeHttpsUrl(uri);
 }
 
 /** Build the canonical JSON object pinned for one tier. */
@@ -247,12 +289,12 @@ export function buildTierMetadata(
   const mediaType = optional(input.mediaType);
   if (image && !isSafeTierMediaUri(image)) {
     throw new Error(
-      "Tier images must use IPFS, HTTP, HTTPS, or an image data URI.",
+      "Tier images must use IPFS, HTTPS, or a safe image data URI.",
     );
   }
   if (animationUrl && !isSafeTierMediaUri(animationUrl)) {
     throw new Error(
-      "Tier animations must use IPFS, HTTP, HTTPS, or a media data URI.",
+      "Tier animations must use IPFS, HTTPS, or a safe media data URI.",
     );
   }
   if (
@@ -273,33 +315,25 @@ export function buildTierMetadata(
 }
 
 /**
- * Route IPFS media through a caller-selected gateway base URL. Data URIs and
- * ordinary HTTP URLs pass through unchanged.
+ * Route IPFS media through a caller-selected gateway base URL. Only IPFS,
+ * HTTPS, and safe media data URIs are returned; untrusted schemes and active
+ * SVG payloads are dropped.
  */
 export function tierMediaAssetUrl(
   value: unknown,
   ipfsGatewayBaseUrl = "https://ipfs.io/ipfs/",
 ): string | undefined {
-  if (typeof value !== "string" || !value) return undefined;
-  if (value.startsWith("data:")) return value;
+  if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
-  const path =
-    ipfsAssetPath(trimmed) ??
-    (isIpfsCid(trimmed.split("/")[0]) ? trimmed : null);
-  if (!path) return value;
-  return `${ipfsGatewayBaseUrl.replace(/\/?$/, "/")}${path}`;
-}
-
-function svgDataUriMarkup(uri: string): string | null {
-  const match = /^data:image\/svg\+xml([^,]*),([\s\S]*)$/.exec(uri);
-  if (!match) return null;
-  try {
-    return match[1].split(";").includes("base64")
-      ? decodeBase64Utf8(match[2])
-      : decodeURIComponent(match[2]);
-  } catch {
-    return null;
+  if (!trimmed) return undefined;
+  if (/^data:/i.test(trimmed)) {
+    return isSafeDataMediaUri(trimmed) ? trimmed : undefined;
   }
+  const path = safeIpfsMediaPath(trimmed);
+  if (path) {
+    return `${ipfsGatewayBaseUrl.replace(/\/?$/, "/")}${path}`;
+  }
+  return isSafeHttpsUrl(trimmed) ? trimmed : undefined;
 }
 
 /**
@@ -311,16 +345,18 @@ export function tierMediaImageUrl(
   image: unknown,
   ipfsGatewayBaseUrl?: string,
 ): string | undefined {
-  if (typeof image !== "string" || !image) return undefined;
-  const markup = svgDataUriMarkup(image);
-  if (markup) {
-    const href = /<image[^>]+href=["']([^"']+)["']/.exec(markup)?.[1];
-    if (href && !href.startsWith("data:")) {
+  if (typeof image !== "string") return undefined;
+  const trimmed = image.trim();
+  if (!trimmed) return undefined;
+  const markup = svgDataUriMarkup(trimmed);
+  if (markup !== null) {
+    const href = /<image[^>]+href=["']([^"']+)["']/i.exec(markup)?.[1];
+    if (href && !/^data:/i.test(href.trim())) {
       return tierMediaAssetUrl(href, ipfsGatewayBaseUrl);
     }
-    return image;
+    return isSafeSvgDataUri(trimmed) ? trimmed : undefined;
   }
-  return tierMediaAssetUrl(image, ipfsGatewayBaseUrl);
+  return tierMediaAssetUrl(trimmed, ipfsGatewayBaseUrl);
 }
 
 /** Pick and resolve all tier metadata fields in one pass. */
