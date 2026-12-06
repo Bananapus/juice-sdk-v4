@@ -226,10 +226,7 @@ function svgDataUriMarkup(uri: string): string | null {
   const match = /^data:image\/svg\+xml([^,]*),([\s\S]*)$/i.exec(uri);
   if (!match) return null;
   try {
-    return match[1]
-      .toLowerCase()
-      .split(";")
-      .includes("base64")
+    return match[1].toLowerCase().split(";").includes("base64")
       ? decodeBase64Utf8(match[2])
       : decodeURIComponent(match[2]);
   } catch {
