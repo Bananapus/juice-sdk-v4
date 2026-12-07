@@ -56,10 +56,10 @@ import {
   UNISWAP_PERMIT2_ADDRESS,
   UNISWAP_V4_UNIVERSAL_ROUTER_ADDRESSES,
 } from "../v6/uniswapV4Deployments.js";
-import type { TransactionReviewRequest } from "./transactionReview.js";
-import { functionFromCall } from "./functionFromCall.js";
-
-export { functionFromCall };
+import type {
+  TransactionReviewCall,
+  TransactionReviewRequest,
+} from "./transactionReview.js";
 
 // The pure half of the transaction review dialog. Every decoder is strict:
 // each ABI encoding it reads must re-encode to the same bytes, and the
@@ -238,6 +238,36 @@ export function namedValue(
 /** A native amount as "0.5 ETH | 500000000000000000 wei". */
 export function nativeValue(value = 0n): string {
   return `${formatEther(value)} ETH | ${value.toString()} wei`;
+}
+
+/**
+ * The ABI function a reviewed call actually invokes, or null. It is the item
+ * named `functionName` whose selector is the calldata's first four bytes, and
+ * only when `args` encode to exactly that calldata. The dialog renders `args`,
+ * so a name alone, or arguments the bytes don't carry, never match.
+ */
+export function functionFromCall(
+  call: Pick<TransactionReviewCall, "abi" | "args" | "data" | "functionName">,
+): AbiFunction | null {
+  if (!call.abi || !call.functionName) return null;
+  const selector = call.data.slice(0, 10).toLowerCase();
+  const item = call.abi.find(
+    (entry): entry is AbiFunction =>
+      entry.type === "function" &&
+      entry.name === call.functionName &&
+      toFunctionSelector(entry) === selector,
+  );
+  if (!item) return null;
+  try {
+    const encoded = encodeFunctionData({
+      abi: [item],
+      functionName: item.name,
+      args: call.args ?? [],
+    });
+    return encoded.toLowerCase() === call.data.toLowerCase() ? item : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

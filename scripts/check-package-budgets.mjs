@@ -389,8 +389,11 @@ const budgets = {
     // A refusal's own status and wait in `utils/bendystraw`, and the fee review's pause
     // while its tab is hidden in `v6/feeBuyback`, no new file:
     // measured 1,973,993 B packed, 25,400,753 B unpacked, 1,971 entries.
-    packed: 1_975_000,
-    unpacked: 25_410_000,
+    // The raw review payload's contract, function and arguments, decoded from each
+    // call's bytes in `review/transactionReview`, no new file:
+    // measured 1,975,207 B packed, 25,411,213 B unpacked, 1,971 entries.
+    packed: 1_976_000,
+    unpacked: 25_412_000,
     entries: 1_971,
   },
   "@bananapus/nana-sdk-react": {

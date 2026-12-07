@@ -1,4 +1,10 @@
-import { encodeFunctionData, parseAbi, type Address } from "viem";
+import {
+  encodeFunctionData,
+  parseAbi,
+  type Abi,
+  type Address,
+  type Hex,
+} from "viem";
 import { describe, expect, it } from "vitest";
 import {
   buildTransactionReviewPrompt,
@@ -98,20 +104,83 @@ describe("review serialization", () => {
       },
       data,
     });
-    expect(Object.keys(shown).at(-1)).toBe("data");
-    // Arguments the bytes do not carry are never shown as theirs.
-    const mismatched = JSON.parse(
-      transactionReviewJson({
-        calls: [{ ...call, args: [5n, RECIPIENT, args[2]] }],
-      }),
-    );
-    expect(mismatched).toEqual({
+    expect(Object.keys(shown).pop()).toBe("data");
+    // The arguments are read from the bytes: what the app says they are changes nothing.
+    const lying = { ...args[2], amount: 1n, toJSON: () => ({ amount: "1" }) };
+    expect(
+      JSON.parse(
+        transactionReviewJson({
+          calls: [{ ...call, args: [5n, RECIPIENT, lying] }],
+        }),
+      ),
+    ).toEqual(shown);
+    // Bytes the ABI cannot read back exactly get no function or arguments.
+    expect(
+      JSON.parse(
+        transactionReviewJson({
+          calls: [{ ...call, data: `${data}00` as Hex }],
+        }),
+      ),
+    ).toEqual({
       chainId: 1,
       to: TARGET,
       value: "0x0",
       contract: "JBMultiTerminal",
-      data,
+      data: `${data}00`,
     });
+    // A missing or repeated name lists the arguments in order, losing none.
+    const twins = parseAbi(["function f(uint256 amount, uint256 amount)"]);
+    const twinData = encodeFunctionData({
+      abi: twins,
+      functionName: "f",
+      args: [1n, 999n],
+    });
+    expect(
+      JSON.parse(
+        transactionReviewJson({
+          calls: [{ chainId: 1, to: TARGET, data: twinData, abi: twins }],
+        }),
+      ).args,
+    ).toEqual(["1", "999"]);
+    const shownFor = (abi: Abi, data: Hex) =>
+      JSON.parse(
+        transactionReviewJson({
+          calls: [{ chainId: 1, to: TARGET, data, abi }],
+        }),
+      );
+    const loose = parseAbi([
+      "event Paid(uint256 amount)",
+      "function ping()",
+      "function g(uint256, address to)",
+    ]);
+    expect(
+      shownFor(loose, encodeFunctionData({ abi: loose, functionName: "ping" })),
+    ).toMatchObject({
+      function: "ping()",
+      args: {},
+    });
+    expect(
+      shownFor(
+        loose,
+        encodeFunctionData({
+          abi: loose,
+          functionName: "g",
+          args: [7n, RECIPIENT],
+        }),
+      ).args,
+    ).toEqual(["7", RECIPIENT]);
+    // A selector the ABI lacks, or arguments cut short, leave the exact fields alone.
+    const bare = { chainId: 1, to: TARGET, value: "0x0" };
+    expect(shownFor(loose, "0xdeadbeef")).toEqual({
+      ...bare,
+      data: "0xdeadbeef",
+    });
+    const cut = encodeFunctionData({
+      abi: loose,
+      functionName: "g",
+      args: [7n, RECIPIENT],
+    }).slice(0, 40) as Hex;
+    expect(shownFor(loose, cut)).toEqual({ ...bare, data: cut });
   });
 
   it("shows both the signatures and the authorization a request carries", () => {

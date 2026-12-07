@@ -1,13 +1,16 @@
 "use client";
 
 import {
+  decodeFunctionData,
+  encodeFunctionData,
   formatEther,
+  toFunctionSelector,
   toFunctionSignature,
   type Abi,
+  type AbiFunction,
   type Address,
   type Hex,
 } from "viem";
-import { functionFromCall } from "./functionFromCall.js";
 import type { PrettyStep } from "./decode.js";
 import type { ReviewContextRow, ReviewModel } from "./model.js";
 
@@ -96,25 +99,40 @@ export function fundingChainLabel(
 
 /**
  * What a call's calldata says, beside the bytes: the contract's name as the
- * app knows it, and the function and its arguments by ABI name. The function
- * and arguments are given only when they encode to exactly `data`.
+ * app knows it, and the function and its arguments. The function is the ABI
+ * item the selector names, and the arguments are decoded from `data` itself,
+ * never taken from the app's own `args`; they are given only when they encode
+ * back to exactly `data`. Arguments are keyed by ABI name, or listed in order
+ * when a name is missing or repeated.
  */
 function decodedCallFields(call: TransactionReviewCall) {
-  const fn = functionFromCall(call);
-  return {
-    ...(call.contractName ? { contract: call.contractName } : {}),
-    ...(fn
-      ? {
-          function: toFunctionSignature(fn),
-          args: Object.fromEntries(
-            fn.inputs.map((input, index) => [
-              input.name || String(index),
-              call.args?.[index],
-            ]),
-          ),
-        }
-      : {}),
-  };
+  const contract = call.contractName ? { contract: call.contractName } : {};
+  try {
+    const selector = call.data.slice(0, 10).toLowerCase();
+    const fn = call.abi?.find(
+      (entry): entry is AbiFunction =>
+        entry.type === "function" && toFunctionSelector(entry) === selector,
+    );
+    if (!fn) return contract;
+    const args = decodeFunctionData({ abi: [fn], data: call.data }).args ?? [];
+    const encoded = encodeFunctionData({
+      abi: [fn],
+      functionName: fn.name,
+      args,
+    });
+    if (encoded.toLowerCase() !== call.data.toLowerCase()) return contract;
+    const names = fn.inputs.map((input) => input.name ?? "");
+    const named = names.every(Boolean) && new Set(names).size === names.length;
+    return {
+      ...contract,
+      function: toFunctionSignature(fn),
+      args: named
+        ? Object.fromEntries(names.map((name, index) => [name, args[index]]))
+        : [...args],
+    };
+  } catch {
+    return contract;
+  }
 }
 
 export function transactionReviewJson(
