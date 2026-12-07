@@ -1,6 +1,17 @@
 "use client";
 
-import { formatEther, type Abi, type Address, type Hex } from "viem";
+import {
+  decodeFunctionData,
+  encodeFunctionData,
+  formatEther,
+  toFunctionSelector,
+  toFunctionSignature,
+  type Abi,
+  type AbiFunction,
+  type AbiParameter,
+  type Address,
+  type Hex,
+} from "viem";
 import type { PrettyStep } from "./decode.js";
 import type { ReviewContextRow, ReviewModel } from "./model.js";
 
@@ -87,6 +98,79 @@ export function fundingChainLabel(
   return `${chainName} (${shown === exact ? "" : "~"}${shown} ETH)`;
 }
 
+/** An ABI parameter with every name removed, so tuples decode by position and none can shadow another. */
+const unnamed = (parameter: AbiParameter): AbiParameter =>
+  ({
+    type: parameter.type,
+    ...("components" in parameter
+      ? { components: parameter.components.map(unnamed) }
+      : {}),
+  }) as AbiParameter;
+
+/** Positional values keyed by their ABI names, or left in order when a name is missing or repeated. */
+function byName(
+  parameters: readonly AbiParameter[],
+  values: readonly unknown[],
+) {
+  const shaped = parameters.map((parameter, index) =>
+    shape(parameter, values[index]),
+  );
+  const names = parameters.map((parameter) => parameter.name ?? "");
+  return names.every(Boolean) && new Set(names).size === names.length
+    ? Object.fromEntries(names.map((name, index) => [name, shaped[index]]))
+    : shaped;
+}
+
+/** A decoded value with its tuples named, through any depth of arrays. */
+function shape(parameter: AbiParameter, value: unknown): unknown {
+  const array = /^(.*)\[\d*\]$/.exec(parameter.type);
+  if (array) {
+    const item = { ...parameter, type: array[1] } as AbiParameter;
+    return (value as readonly unknown[]).map((entry) => shape(item, entry));
+  }
+  return parameter.type === "tuple" && "components" in parameter
+    ? byName(parameter.components, value as readonly unknown[])
+    : value;
+}
+
+/**
+ * What a call's calldata says, beside the bytes: the contract's name as the
+ * app knows it, and the function and its arguments. The function is the one
+ * ABI signature the selector names (none is given when two differ), and the
+ * arguments are decoded from `data` itself, never taken from the app's own
+ * `args`; they are given only when they encode back to exactly `data`.
+ */
+function decodedCallFields(call: TransactionReviewCall) {
+  const contract = call.contractName ? { contract: call.contractName } : {};
+  try {
+    const selector = call.data.slice(0, 10).toLowerCase();
+    const matches = (call.abi ?? []).filter(
+      (entry): entry is AbiFunction =>
+        entry.type === "function" && toFunctionSelector(entry) === selector,
+    );
+    if (!matches.length) return contract;
+    const signature = toFunctionSignature(matches[0]);
+    if (matches.some((entry) => toFunctionSignature(entry) !== signature)) {
+      return contract;
+    }
+    const fn = { ...matches[0], inputs: matches[0].inputs.map(unnamed) };
+    const args = decodeFunctionData({ abi: [fn], data: call.data }).args ?? [];
+    const encoded = encodeFunctionData({
+      abi: [fn],
+      functionName: fn.name,
+      args,
+    });
+    if (encoded.toLowerCase() !== call.data.toLowerCase()) return contract;
+    return {
+      ...contract,
+      function: signature,
+      args: byName(matches[0].inputs, args),
+    };
+  } catch {
+    return contract;
+  }
+}
+
 export function transactionReviewJson(
   request: TransactionReviewRequest,
 ): string {
@@ -99,6 +183,7 @@ export function transactionReviewJson(
     ...(call.safeTxGas === undefined
       ? {}
       : { safeTxGas: `0x${call.safeTxGas.toString(16)}` }),
+    ...decodedCallFields(call),
     data: call.data,
   }));
   const calls = transactions.length === 1 ? transactions[0] : { transactions };
