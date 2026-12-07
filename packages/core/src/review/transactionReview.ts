@@ -128,7 +128,7 @@ function shape(parameter: AbiParameter, value: unknown): unknown {
     const item = { ...parameter, type: array[1] } as AbiParameter;
     return (value as readonly unknown[]).map((entry) => shape(item, entry));
   }
-  return "components" in parameter
+  return parameter.type === "tuple" && "components" in parameter
     ? byName(parameter.components, value as readonly unknown[])
     : value;
 }

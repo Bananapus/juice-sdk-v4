@@ -184,6 +184,22 @@ describe("review serialization", () => {
         }),
       ).args,
     ).toEqual({ terms: [["999", word]] });
+    // Only a tuple is read as fields, whatever else an ABI entry carries.
+    const odd = [
+      {
+        type: "function",
+        name: "k",
+        stateMutability: "nonpayable",
+        outputs: [],
+        inputs: [{ name: "amount", type: "uint256", components: [] }],
+      },
+    ] as unknown as Abi;
+    expect(
+      shownFor(
+        odd,
+        encodeFunctionData({ abi: odd, functionName: "k", args: [999n] }),
+      ).args,
+    ).toEqual({ amount: "999" });
     // Two signatures behind one selector: the bytes cannot say which, so neither is named.
     const collide = parseAbi([
       "function burn(uint256)",
