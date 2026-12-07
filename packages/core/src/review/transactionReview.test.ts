@@ -62,11 +62,15 @@ describe("review serialization", () => {
     });
   });
 
-  it("adds what a describer says about a call just before its data, and nothing without one", () => {
+  it("adds a describer's reading just before a call's data, never over an exact field, and nothing without one", () => {
     const call = { chainId: 1, to: TARGET, data: "0x1234" as const };
     const shown = JSON.parse(
-      transactionReviewJson({ calls: [call] }, () => ({ contract: "Named" })),
+      transactionReviewJson({ calls: [call] }, () => ({
+        contract: "Named",
+        ...({ to: RECIPIENT, data: "0xdead" } as object),
+      })),
     );
+    expect(shown).toEqual({ ...call, value: "0x0", contract: "Named" });
     expect(Object.keys(shown)).toEqual([
       "chainId",
       "to",

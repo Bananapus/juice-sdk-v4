@@ -89,26 +89,36 @@ export function fundingChainLabel(
 
 /**
  * The exact JSON-RPC fields of a request's calls, with what it signs. `describe`
- * adds fields to a call just before its `data`: the review model passes its own
+ * adds its `contract`, `function` and `args` to a call just before its `data`: the review model passes its own
  * reading of the calldata, which this module leaves out so that pages which
  * only label or queue a review do not load a decoder.
  */
 export function transactionReviewJson(
   request: TransactionReviewRequest,
-  describe?: (call: TransactionReviewCall) => Record<string, unknown>,
+  describe?: (call: TransactionReviewCall) => {
+    contract?: string;
+    function?: string;
+    args?: unknown;
+  },
 ): string {
-  const transactions = request.calls.map((call) => ({
-    chainId: call.chainId,
-    from: call.from,
-    to: call.to,
-    value: `0x${(call.value ?? 0n).toString(16)}`,
-    ...(call.gas === undefined ? {} : { gas: `0x${call.gas.toString(16)}` }),
-    ...(call.safeTxGas === undefined
-      ? {}
-      : { safeTxGas: `0x${call.safeTxGas.toString(16)}` }),
-    ...describe?.(call),
-    data: call.data,
-  }));
+  const transactions = request.calls.map((call) => {
+    const reading = describe?.(call);
+    return {
+      chainId: call.chainId,
+      from: call.from,
+      to: call.to,
+      value: `0x${(call.value ?? 0n).toString(16)}`,
+      ...(call.gas === undefined ? {} : { gas: `0x${call.gas.toString(16)}` }),
+      ...(call.safeTxGas === undefined
+        ? {}
+        : { safeTxGas: `0x${call.safeTxGas.toString(16)}` }),
+      // Only these three: a describer adds a reading, it never restates an exact field.
+      contract: reading?.contract,
+      function: reading?.function,
+      args: reading?.args,
+      data: call.data,
+    };
+  });
   const calls = transactions.length === 1 ? transactions[0] : { transactions };
   const signatures = request.signatures?.map((signature) =>
     signature.typedData === undefined
