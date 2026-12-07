@@ -33,6 +33,7 @@ import {
   parseTierMetadataJson,
   pickTierMetadata,
   tierDisplayMetadata,
+  tierMediaAssetUrl,
   tierMediaImageUrl,
 } from "./nft.js";
 
@@ -199,6 +200,39 @@ describe("tier metadata", () => {
         "/api/ipfs",
       ),
     ).toBe(`/api/ipfs/${CID}/wrapped.png`);
+  });
+
+  test("drops unsafe schemes and active SVG payloads on both write and read", () => {
+    const safeInlineSvg = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg"><text>OK</text></svg>')}`;
+    const rasterData = "data:image/png;base64,iVBORw0KGgo=";
+    expect(tierMediaImageUrl(safeInlineSvg)).toBe(safeInlineSvg);
+    expect(tierMediaAssetUrl(rasterData)).toBe(rasterData);
+    expect(tierMediaAssetUrl("https://example.com/file.pdf")).toBe(
+      "https://example.com/file.pdf",
+    );
+
+    const unsafe = [
+      "javascript:alert(1)",
+      "vbscript:msgbox(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "data:application/xhtml+xml,<html/>",
+      "http://example.com/file.png",
+      "//evil.example/file.png",
+      "/relative/path.png",
+      "wc:1234",
+      "ethereum:0x1234",
+      `ipfs://${CID}/../escape.png`,
+      `data:image/svg+xml,${encodeURIComponent("<svg><script>alert(1)</script></svg>")}`,
+      `data:image/svg+xml,${encodeURIComponent("<svg xmlns:x='http://www.w3.org/1999/xhtml'><x:script>alert(1)</x:script></svg>")}`,
+      `data:image/svg+xml,${encodeURIComponent("<svg><set attributeName='onbegin' to='alert(1)'/></svg>")}`,
+      `data:image/svg+xml,${encodeURIComponent("<svg onload='alert(1)'/>")}`,
+      `data:image/svg+xml,${encodeURIComponent("<svg><image href='javascript:alert(1)'/></svg>")}`,
+    ];
+    for (const uri of unsafe) {
+      expect(isSafeTierMediaUri(uri), uri).toBe(false);
+      expect(tierMediaAssetUrl(uri), uri).toBeUndefined();
+      expect(tierMediaImageUrl(uri), uri).toBeUndefined();
+    }
   });
 
   test("assigns stable first-seen category ids", () => {
