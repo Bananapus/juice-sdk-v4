@@ -56,10 +56,7 @@ import {
   UNISWAP_PERMIT2_ADDRESS,
   UNISWAP_V4_UNIVERSAL_ROUTER_ADDRESSES,
 } from "../v6/uniswapV4Deployments.js";
-import type {
-  TransactionReviewCall,
-  TransactionReviewRequest,
-} from "./transactionReview.js";
+import type { TransactionReviewRequest } from "./transactionReview.js";
 import { functionFromCall } from "./functionFromCall.js";
 
 export { functionFromCall };
