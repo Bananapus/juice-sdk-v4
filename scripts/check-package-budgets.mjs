@@ -391,9 +391,9 @@ const budgets = {
     // measured 1,973,993 B packed, 25,400,753 B unpacked, 1,971 entries.
     // The raw review payload's contract, function and arguments, decoded from each
     // call's bytes in `review/transactionReview`, no new file:
-    // measured 1,975,207 B packed, 25,411,213 B unpacked, 1,971 entries.
+    // measured 1,975,769 B packed, 25,415,992 B unpacked, 1,971 entries.
     packed: 1_976_000,
-    unpacked: 25_412_000,
+    unpacked: 25_417_000,
     entries: 1_971,
   },
   "@bananapus/nana-sdk-react": {

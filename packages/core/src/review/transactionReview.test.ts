@@ -169,6 +169,40 @@ describe("review serialization", () => {
         }),
       ).args,
     ).toEqual(["7", RECIPIENT]);
+    // Tuple fields that share a name are listed in order too, through arrays, and none is lost.
+    const nested = parseAbi([
+      "function h((uint256 amount, bytes32 amount)[] terms)",
+    ]);
+    const word = `0x${"00".repeat(31)}09` as Hex;
+    expect(
+      shownFor(
+        nested,
+        encodeFunctionData({
+          abi: nested,
+          functionName: "h",
+          args: [[[999n, word] as never]],
+        }),
+      ).args,
+    ).toEqual({ terms: [["999", word]] });
+    // Two signatures behind one selector: the bytes cannot say which, so neither is named.
+    const collide = parseAbi([
+      "function burn(uint256)",
+      "function collate_propagate_storage(bytes16)",
+    ]);
+    const burn = encodeFunctionData({
+      abi: collide,
+      functionName: "burn",
+      args: [1n],
+    });
+    expect(shownFor(collide, burn)).toEqual({
+      chainId: 1,
+      to: TARGET,
+      value: "0x0",
+      data: burn,
+    });
+    expect(
+      shownFor([...collide.slice(0, 1), ...collide.slice(0, 1)], burn).function,
+    ).toBe("burn(uint256)");
     // A selector the ABI lacks, or arguments cut short, leave the exact fields alone.
     const bare = { chainId: 1, to: TARGET, value: "0x0" };
     expect(shownFor(loose, "0xdeadbeef")).toEqual({
