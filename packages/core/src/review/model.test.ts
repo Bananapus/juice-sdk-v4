@@ -1,5 +1,6 @@
 import {
   encodeFunctionData,
+  parseAbi,
   erc20Abi,
   maxUint256,
   type Abi,
@@ -19,6 +20,7 @@ import {
 } from "./model.js";
 import {
   buildTransactionReviewPrompt,
+  transactionReviewJson,
   type TransactionReviewCall,
   type TransactionReviewRequest,
 } from "./transactionReview.js";
@@ -188,10 +190,15 @@ describe("buildReviewModel", () => {
     expect(unread.calls[0].data).toBe(pay.calls[0].data);
   });
 
-  it("builds the audit prompt from a model as from its request", () => {
+  it("builds the audit prompt around a model's own payload, and a bare request's without the reading", () => {
     const display = { explorerOrigin: () => "https://example.org" };
-    expect(buildTransactionReviewPrompt(buildReviewModel(pay), display)).toBe(
-      buildTransactionReviewPrompt(pay, display),
+    const model = buildReviewModel(pay);
+    const fromModel = buildTransactionReviewPrompt(model, display);
+    const fromRequest = buildTransactionReviewPrompt(pay, display);
+    expect(fromModel).toContain(model.rawJson);
+    expect(fromRequest).toContain(transactionReviewJson(pay));
+    expect(fromModel.replace(model.rawJson, "")).toBe(
+      fromRequest.replace(transactionReviewJson(pay), ""),
     );
   });
 
@@ -799,5 +806,177 @@ describe("nested arguments", () => {
     expect(buildReviewModel(request).id).toBe(
       buildReviewModel(structuredClone(request)).id,
     );
+  });
+});
+
+describe("the raw payload's reading of each call", () => {
+  const TARGET = "0x1111111111111111111111111111111111111111" as Address;
+  const RECIPIENT = "0x2222222222222222222222222222222222222222" as Address;
+  const rawJsonOf = (request: TransactionReviewRequest) =>
+    buildReviewModel(request).rawJson;
+
+  it("names the contract, function and raw arguments beside calldata they encode to", () => {
+    const abi = parseAbi([
+      "function pay(uint256 projectId, address token, (uint256 amount, bytes metadata) terms)",
+    ]);
+    const args = [
+      4n,
+      RECIPIENT,
+      { amount: 10n ** 30n, metadata: `0x${"ab".repeat(64)}` },
+    ] as const;
+    const data = encodeFunctionData({ abi, functionName: "pay", args });
+    const call = {
+      chainId: 1,
+      to: TARGET,
+      data,
+      abi,
+      functionName: "pay",
+      args,
+      contractName: "JBMultiTerminal",
+    };
+    const shown = JSON.parse(rawJsonOf({ calls: [call] }));
+    expect(shown).toEqual({
+      chainId: 1,
+      to: TARGET,
+      value: "0x0",
+      contract: "JBMultiTerminal",
+      function: "pay(uint256,address,(uint256,bytes))",
+      args: {
+        projectId: "4",
+        token: RECIPIENT,
+        terms: {
+          amount: (10n ** 30n).toString(),
+          metadata: `0x${"ab".repeat(64)}`,
+        },
+      },
+      data,
+    });
+    expect(Object.keys(shown).pop()).toBe("data");
+    // The arguments are read from the bytes: what the app says they are changes nothing.
+    const lying = { ...args[2], amount: 1n, toJSON: () => ({ amount: "1" }) };
+    expect(
+      JSON.parse(
+        rawJsonOf({
+          calls: [{ ...call, args: [5n, RECIPIENT, lying] }],
+        }),
+      ),
+    ).toEqual(shown);
+    // Bytes the ABI cannot read back exactly get no function or arguments.
+    expect(
+      JSON.parse(
+        rawJsonOf({
+          calls: [{ ...call, data: `${data}00` as Hex }],
+        }),
+      ),
+    ).toEqual({
+      chainId: 1,
+      to: TARGET,
+      value: "0x0",
+      contract: "JBMultiTerminal",
+      data: `${data}00`,
+    });
+    // A missing or repeated name lists the arguments in order, losing none.
+    const twins = parseAbi(["function f(uint256 amount, uint256 amount)"]);
+    const twinData = encodeFunctionData({
+      abi: twins,
+      functionName: "f",
+      args: [1n, 999n],
+    });
+    expect(
+      JSON.parse(
+        rawJsonOf({
+          calls: [{ chainId: 1, to: TARGET, data: twinData, abi: twins }],
+        }),
+      ).args,
+    ).toEqual(["1", "999"]);
+    const shownFor = (abi: Abi, data: Hex) =>
+      JSON.parse(
+        rawJsonOf({
+          calls: [{ chainId: 1, to: TARGET, data, abi }],
+        }),
+      );
+    const loose = parseAbi([
+      "event Paid(uint256 amount)",
+      "function ping()",
+      "function g(uint256, address to)",
+    ]);
+    expect(
+      shownFor(loose, encodeFunctionData({ abi: loose, functionName: "ping" })),
+    ).toMatchObject({
+      function: "ping()",
+      args: {},
+    });
+    expect(
+      shownFor(
+        loose,
+        encodeFunctionData({
+          abi: loose,
+          functionName: "g",
+          args: [7n, RECIPIENT],
+        }),
+      ).args,
+    ).toEqual(["7", RECIPIENT]);
+    // Tuple fields that share a name are listed in order too, through arrays, and none is lost.
+    const nested = parseAbi([
+      "function h((uint256 amount, bytes32 amount)[] terms)",
+    ]);
+    const word = `0x${"00".repeat(31)}09` as Hex;
+    expect(
+      shownFor(
+        nested,
+        encodeFunctionData({
+          abi: nested,
+          functionName: "h",
+          args: [[[999n, word] as never]],
+        }),
+      ).args,
+    ).toEqual({ terms: [["999", word]] });
+    // Only a tuple is read as fields, whatever else an ABI entry carries.
+    const odd = [
+      {
+        type: "function",
+        name: "k",
+        stateMutability: "nonpayable",
+        outputs: [],
+        inputs: [{ name: "amount", type: "uint256", components: [] }],
+      },
+    ] as unknown as Abi;
+    expect(
+      shownFor(
+        odd,
+        encodeFunctionData({ abi: odd, functionName: "k", args: [999n] }),
+      ).args,
+    ).toEqual({ amount: "999" });
+    // Two signatures behind one selector: the bytes cannot say which, so neither is named.
+    const collide = parseAbi([
+      "function burn(uint256)",
+      "function collate_propagate_storage(bytes16)",
+    ]);
+    const burn = encodeFunctionData({
+      abi: collide,
+      functionName: "burn",
+      args: [1n],
+    });
+    expect(shownFor(collide, burn)).toEqual({
+      chainId: 1,
+      to: TARGET,
+      value: "0x0",
+      data: burn,
+    });
+    expect(
+      shownFor([...collide.slice(0, 1), ...collide.slice(0, 1)], burn).function,
+    ).toBe("burn(uint256)");
+    // A selector the ABI lacks, or arguments cut short, leave the exact fields alone.
+    const bare = { chainId: 1, to: TARGET, value: "0x0" };
+    expect(shownFor(loose, "0xdeadbeef")).toEqual({
+      ...bare,
+      data: "0xdeadbeef",
+    });
+    const cut = encodeFunctionData({
+      abi: loose,
+      functionName: "g",
+      args: [7n, RECIPIENT],
+    }).slice(0, 40) as Hex;
+    expect(shownFor(loose, cut)).toEqual({ ...bare, data: cut });
   });
 });
