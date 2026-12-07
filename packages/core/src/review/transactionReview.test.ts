@@ -1,4 +1,4 @@
-import { type Address } from "viem";
+import { encodeFunctionData, parseAbi, type Address } from "viem";
 import { describe, expect, it } from "vitest";
 import {
   buildTransactionReviewPrompt,
@@ -59,6 +59,58 @@ describe("review serialization", () => {
           },
         ],
       },
+    });
+  });
+
+  it("names the contract, function and raw arguments beside calldata they encode to", () => {
+    const abi = parseAbi([
+      "function pay(uint256 projectId, address token, (uint256 amount, bytes metadata) terms)",
+    ]);
+    const args = [
+      4n,
+      RECIPIENT,
+      { amount: 10n ** 30n, metadata: `0x${"ab".repeat(64)}` },
+    ] as const;
+    const data = encodeFunctionData({ abi, functionName: "pay", args });
+    const call = {
+      chainId: 1,
+      to: TARGET,
+      data,
+      abi,
+      functionName: "pay",
+      args,
+      contractName: "JBMultiTerminal",
+    };
+    const shown = JSON.parse(transactionReviewJson({ calls: [call] }));
+    expect(shown).toEqual({
+      chainId: 1,
+      to: TARGET,
+      value: "0x0",
+      contract: "JBMultiTerminal",
+      function: "pay(uint256,address,(uint256,bytes))",
+      args: {
+        projectId: "4",
+        token: RECIPIENT,
+        terms: {
+          amount: (10n ** 30n).toString(),
+          metadata: `0x${"ab".repeat(64)}`,
+        },
+      },
+      data,
+    });
+    expect(Object.keys(shown).at(-1)).toBe("data");
+    // Arguments the bytes do not carry are never shown as theirs.
+    const mismatched = JSON.parse(
+      transactionReviewJson({
+        calls: [{ ...call, args: [5n, RECIPIENT, args[2]] }],
+      }),
+    );
+    expect(mismatched).toEqual({
+      chainId: 1,
+      to: TARGET,
+      value: "0x0",
+      contract: "JBMultiTerminal",
+      data,
     });
   });
 

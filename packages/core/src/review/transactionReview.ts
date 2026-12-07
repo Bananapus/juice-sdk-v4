@@ -1,6 +1,13 @@
 "use client";
 
-import { formatEther, type Abi, type Address, type Hex } from "viem";
+import {
+  formatEther,
+  toFunctionSignature,
+  type Abi,
+  type Address,
+  type Hex,
+} from "viem";
+import { functionFromCall } from "./functionFromCall.js";
 import type { PrettyStep } from "./decode.js";
 import type { ReviewContextRow, ReviewModel } from "./model.js";
 
@@ -87,6 +94,29 @@ export function fundingChainLabel(
   return `${chainName} (${shown === exact ? "" : "~"}${shown} ETH)`;
 }
 
+/**
+ * What a call's calldata says, beside the bytes: the contract's name as the
+ * app knows it, and the function and its arguments by ABI name. The function
+ * and arguments are given only when they encode to exactly `data`.
+ */
+function decodedCallFields(call: TransactionReviewCall) {
+  const fn = functionFromCall(call);
+  return {
+    ...(call.contractName ? { contract: call.contractName } : {}),
+    ...(fn
+      ? {
+          function: toFunctionSignature(fn),
+          args: Object.fromEntries(
+            fn.inputs.map((input, index) => [
+              input.name || String(index),
+              call.args?.[index],
+            ]),
+          ),
+        }
+      : {}),
+  };
+}
+
 export function transactionReviewJson(
   request: TransactionReviewRequest,
 ): string {
@@ -99,6 +129,7 @@ export function transactionReviewJson(
     ...(call.safeTxGas === undefined
       ? {}
       : { safeTxGas: `0x${call.safeTxGas.toString(16)}` }),
+    ...decodedCallFields(call),
     data: call.data,
   }));
   const calls = transactions.length === 1 ? transactions[0] : { transactions };
