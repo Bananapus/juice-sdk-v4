@@ -393,9 +393,9 @@ const budgets = {
     // call's bytes in `review/transactionReview`, no new file:
     // measured 1,975,769 B packed, 25,415,992 B unpacked, 1,971 entries.
     // That reading moves to `review/model` (the 6.11.0 changelog entry is most of it),
-    // no new file: measured 1,981,692 B packed, 25,417,840 B unpacked, 1,971 entries.
+    // no new file: measured 1,981,769 B packed, 25,419,024 B unpacked, 1,971 entries.
     packed: 1_982_000,
-    unpacked: 25_419_000,
+    unpacked: 25_420_000,
     entries: 1_971,
   },
   "@bananapus/nana-sdk-react": {
