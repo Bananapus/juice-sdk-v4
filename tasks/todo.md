@@ -440,3 +440,18 @@ The diff changes eight files: private tooling pins, both workflow npm assertions
 ### Review
 
 The 52 focused review, model, confirmation and contract-audit tests passed, together with core type-checking and changed-file formatting. The regression compares both exported prompt paths to their exact input payload. The release uses the normal Changesets workflow.
+
+## Plan refinement
+
+- **Objective:** Tell the user when a launch payment could not be checked and can be retried, while continuing to refuse unverified payments.
+- **System fit:** The SDK's funding preflight runs after destination signatures, before the funding wallet call. Each site's saved-launch flow owns rechecking those signatures and the fee quote.
+- **Reuse and simplicity:** Use the existing simulation revert classifier and preserve explicit insufficient-funds evidence. Keep unknown node errors in the non-enumerable cause.
+- **Evidence and unknowns:** The Center gateway returns a generic message for many RPC codes. Neither the observed generic message nor the signature deadline identifies the upstream failure.
+- **Verification:** Exercise Center's generic response, a connection failure, a contract revert and insufficient funds. Verify the funding wallet stays unopened and a later successful preflight allows payment.
+- **Resource budget:** Change the one shared simulator and its two current test suites. Include both fixes in the pending patch release.
+
+- [x] Correct simulation feedback and check the funding flow.
+
+### Review
+
+All 437 simulator and funding flow tests passed, including the real HTTP fixture. A generic RPC failure blocked the wallet, and a subsequent successful check opened it exactly once. Core type-checking passed.
