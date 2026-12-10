@@ -330,9 +330,9 @@ export function feeReceipt(fee: Fee): string {
   return `~${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",")}${fraction ? "." + fraction.slice(0, 4) : ""} project #${fee.projectId} tokens${recipient}`;
 }
 
-/** Whether a reviewed call can pay a protocol fee, so its fee return is worth checking. */
+/** Which actions show a protocol-fee token estimate in their review. */
 export function isFeePayingCall(call: { functionName?: string }): boolean {
-  return /^(?:borrowFrom|reallocateCollateralFromLoan|repayLoan|cashOutTokensOf|useAllowanceOf|sendPayoutsOf|processHeldFeesOf|pay)$/.test(
+  return /^(?:borrowFrom|reallocateCollateralFromLoan|repayLoan|cashOutTokensOf|useAllowanceOf|sendPayoutsOf|processHeldFeesOf)$/.test(
     call.functionName ?? "",
   );
 }
