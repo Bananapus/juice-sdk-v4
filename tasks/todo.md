@@ -457,3 +457,18 @@ The 52 focused review, model, confirmation and contract-audit tests passed, toge
 All 437 simulator and funding flow tests passed, including the real HTTP fixture. A generic RPC failure blocked the wallet, and a subsequent successful check opened it exactly once. Core type-checking passed.
 
 CI on the combined patch passed tests, types, builds and all browser import ceilings. The resulting package measured 1,982,196 B packed and 25,420,945 B unpacked with its original 1,971 files. The core archive baseline includes this measured growth and the upcoming patch notes, following the existing release convention.
+
+## Plan refinement
+
+- **Objective:** Identify price-based and explicitly configured V6 NFT voting units for all SDK clients, including explicit units equal to the original price.
+- **System fit:** The tier read gives effective voting units. JB721TierConfig fixes custom units at uint32 and the tier's AddTier event records the choice. Clients supply a receipt for ambiguous tiers and keep ownership of all network reads and presentation.
+- **Reuse and simplicity:** Extend the existing v6 NFT module and its public export. Decode the canonical generated AddTier ABI for the exact hook and tier only.
+- **Evidence and unknowns:** The hook store returns price when the custom bit is clear. Equal values within uint32 need event evidence. Missing, malformed, wrong-emitter or contradictory evidence must not claim a mode.
+- **Verification:** Cover both uint32 boundaries, inherited and explicit zero, explicit values coincident with price, invalid rows, and receipt filtering. Run the core tests, package type/build checks and source CI before merge.
+- **Resource budget:** Two pure helpers, no RPC calls, no new dependencies. Hand off the exported signatures early and let the pending version PR publish the patch.
+
+- [x] Implement the shared helpers and exercise the SDK NFT module.
+
+### Review
+
+The NFT suite passed all 49 tests, including the uint32 limit, ambiguous equality, explicit zero, conflicting input and unrelated receipt logs. The helper decoded `useVotingUnits=false` and returned price-based voting for Ethereum Juicebox SOS tier 1 from its public creation receipt.
