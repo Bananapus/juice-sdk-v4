@@ -212,13 +212,14 @@ export function buildQueueRulesetsTx(args: {
  */
 export async function getCurrentRuleset(
   client: PublicClient,
-  args: { chainId: JBChainId; projectId: bigint },
+  args: { chainId: JBChainId; projectId: bigint; blockNumber?: bigint },
 ): Promise<JBRulesetWithMetadata> {
   const [ruleset, metadata] = await client.readContract({
     address: v6Address("JBController", args.chainId),
     abi: jbControllerAbi,
     functionName: "currentRulesetOf",
     args: [args.projectId],
+    blockNumber: args.blockNumber,
   });
   return { ruleset, metadata };
 }
