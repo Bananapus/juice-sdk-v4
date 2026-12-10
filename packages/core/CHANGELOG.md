@@ -1,5 +1,11 @@
 # juice-sdk-core
 
+## 6.11.4
+
+### Patch Changes
+
+- 36ef3e8: Expose a block-consistent read for clients to explain when a project's 100% tax disables its ordinary fungible treasury cash-out. Provide the independent direct-sale candidate for clients with a verified market quote.
+
 ## 6.11.3
 
 ### Patch Changes
