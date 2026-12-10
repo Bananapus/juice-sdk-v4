@@ -243,11 +243,11 @@ export function buildTransactionReviewPrompt(
     "5. For multiple chains, confirm the intended change is consistent and that no extra chain or call was added.",
   );
   lines.push(
-    "6. For a Relayr or Safe authorization, separate what I sign now from the later onchain execution. A Safe `safeTxGas` of 0 makes the Safe transaction revert if the call fails; a nonzero value lets it execute and record the failure.",
+    "6. Determine the signing route from the signatures, calls and verified contracts. Never ask me to identify the signing route. If the route affects fees, control, or what I authorize now versus what can happen later, explain that effect in everyday terms. If a material fact cannot be verified, identify the missing evidence and use NEEDS MORE INFO. A Safe `safeTxGas` of 0 makes the Safe transaction revert if the call fails; a nonzero value lets it execute and record the failure.",
   );
   lines.push("");
   lines.push(
-    "Before your verdict, quiz me with 2–4 short plain-English questions about what I expect to happen (what changes, who receives or controls what, how much value moves, and on which chain). Wait for my answers, compare them with the decoded payload, and flag every mismatch.",
+    "Compare the decoded effects with the intent I have already stated. If a material expectation is still unclear, ask only about that choice in everyday terms: what I want to do, where, who should receive funds or have control, or how much I expect to spend. For a project launch, ask about the intended project settings only as needed. Wait for any needed answer and flag mismatches. The payload is evidence of what signing permits, not evidence of what I intended.",
   );
   lines.push("");
   lines.push(
