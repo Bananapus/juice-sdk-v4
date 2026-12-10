@@ -1,5 +1,16 @@
 # juice-sdk-core
 
+## 6.11.2
+
+### Patch Changes
+
+- 7b5f556: Skip the optional protocol-fee token estimate when paying a project or buying shop items.
+- 6ff68d8: Ask users about the intended effects of a transaction when a choice is unclear. The audit prompt directs the reviewer to verify the signing route from the transaction evidence.
+
+  An unavailable network fee simulation now explains that the payment was not sent and can be checked again.
+
+- 54ba483: Identify whether a V6 shop tier's voting units follow its price or were set explicitly. Use the tier's `AddTier` log when the two amounts coincide.
+
 ## 6.11.1
 
 ### Patch Changes
