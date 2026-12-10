@@ -4,8 +4,9 @@ import {
   encodeAbiParameters,
   encodeFunctionData,
   sliceHex,
+  zeroAddress,
 } from "viem";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { NATIVE_TOKEN, ONE_ETHER } from "../constants.js";
 import {
   jbTerminalStoreAbi,
@@ -21,6 +22,8 @@ import {
   classifyCashOutExecutionError,
   decodeBuybackCashOutSpec,
   getBestCashOutRoute,
+  getFungibleCashOutAvailability,
+  getDirectCashOutSwapCandidate,
   getCashOutQuote,
   getHookAwareCashOutQuote,
   prepareBestCashOut,
@@ -617,6 +620,34 @@ describe("hook-aware cash-out routing", () => {
       hooks: hook,
     } as const;
 
+    const standalone = {
+      directSwapQuote: 1_000n,
+      directSwapPoolKey: poolKey,
+      directSwapZeroForOne: false,
+      spendableProjectTokenCount: 100n,
+      cashOutCount: 100n,
+    };
+    expect(
+      getDirectCashOutSwapCandidate({ ...standalone, directSwapQuote: 1n })
+        ?.minimumReturn,
+    ).toBe(1n);
+    expect(getDirectCashOutSwapCandidate(standalone)).toEqual({
+      kind: "direct-swap",
+      expectedReturn: 1000n,
+      minimumReturn: 990n,
+      poolKey,
+      zeroForOne: false,
+    });
+    expect(
+      getDirectCashOutSwapCandidate({
+        ...standalone,
+        spendableProjectTokenCount: 99n,
+      }),
+    ).toBeNull();
+    expect(
+      getDirectCashOutSwapCandidate({ ...standalone, directSwapQuote: null }),
+    ).toBeNull();
+
     expect(
       chooseBestCashOutRoute({
         cashOut,
@@ -977,5 +1008,141 @@ describe("hook-aware cash-out routing", () => {
         tokenToReclaim: NATIVE_TOKEN,
       }),
     ).rejects.toMatchObject({ code: "CASH_OUT_ROUTE_CHANGED" });
+  });
+});
+
+describe("getFungibleCashOutAvailability", () => {
+  const address = v6Address("JBMultiTerminal", chainId);
+  const deployer = v6Address("JBOmnichainDeployer", chainId);
+  const registry = v6Address("JBSuckerRegistry", chainId);
+  const args = { chainId, projectId, holder, terminal: address } as const;
+  const metadata = {
+    dataHook: deployer,
+    useDataHookForCashOut: true,
+    cashOutTaxRate: 10000,
+  };
+  const ruleset = { id: 77 };
+  const extra = {
+    dataHook: beneficiary,
+    useDataHookForCashOut: false,
+    useDataHookForPay: true,
+  };
+
+  function fixture(overrides: Record<string, unknown> = {}) {
+    const responses: Record<string, unknown> = {
+      currentRulesetOf: [ruleset, metadata],
+      tiered721HookOf: [beneficiary, false],
+      extraDataHookOf: extra,
+      SUCKER_REGISTRY: registry,
+      isSuckerOf: false,
+      ...overrides,
+    };
+    const readContract = vi.fn(async (request: { functionName: string }) => {
+      const response = responses[request.functionName];
+      if (response instanceof Error || response === undefined)
+        throw new Error("read unavailable");
+      return response;
+    });
+    const getBlockNumber = vi.fn(async () => 123n);
+    const client = {
+      chain: { id: chainId },
+      getBlockNumber,
+      readContract,
+    } as unknown as PublicClient;
+    return { client, getBlockNumber, readContract };
+  }
+
+  test("checks the actual holder and current ruleset's two hook flags at one block", async () => {
+    const { client, getBlockNumber, readContract } = fixture();
+    expect(await getFungibleCashOutAvailability(client, args)).toBe(
+      "disabled-by-tax",
+    );
+    expect(getBlockNumber).toHaveBeenCalledTimes(1);
+    expect(readContract.mock.calls.map(([request]) => request)).toEqual([
+      expect.objectContaining({
+        functionName: "currentRulesetOf",
+        address: v6Address("JBController", chainId),
+        blockNumber: 123n,
+        args: [projectId],
+      }),
+      expect.objectContaining({
+        functionName: "tiered721HookOf",
+        address: deployer,
+        blockNumber: 123n,
+        args: [projectId, 77n],
+      }),
+      expect.objectContaining({
+        functionName: "extraDataHookOf",
+        address: deployer,
+        blockNumber: 123n,
+        args: [projectId, 77n],
+      }),
+      expect.objectContaining({
+        functionName: "SUCKER_REGISTRY",
+        address: deployer,
+        blockNumber: 123n,
+      }),
+      expect.objectContaining({
+        functionName: "isSuckerOf",
+        address: registry,
+        blockNumber: 123n,
+        args: [projectId, holder],
+      }),
+    ]);
+  });
+
+  test.each([
+    { ...metadata, useDataHookForCashOut: false },
+    { ...metadata, dataHook: zeroAddress },
+  ])("recognizes core's no-hook path", async (state) => {
+    const { client, readContract } = fixture({
+      currentRulesetOf: [ruleset, state],
+    });
+    expect(await getFungibleCashOutAvailability(client, args)).toBe(
+      "disabled-by-tax",
+    );
+    expect(readContract).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    { isSuckerOf: true },
+    { tiered721HookOf: [beneficiary, true] },
+    { extraDataHookOf: { ...extra, useDataHookForCashOut: true } },
+    { currentRulesetOf: [ruleset, { ...metadata, dataHook: beneficiary }] },
+    { currentRulesetOf: [ruleset, { ...metadata, cashOutTaxRate: 9999 }] },
+    { currentRulesetOf: [{ id: 0 }, metadata] },
+    ...[
+      "currentRulesetOf",
+      "tiered721HookOf",
+      "extraDataHookOf",
+      "SUCKER_REGISTRY",
+      "isSuckerOf",
+    ].map((name) => ({ [name]: new Error("unavailable") })),
+  ])(
+    "defers to a preview when policy is unknown or overridden",
+    async (state) => {
+      const { client } = fixture(state);
+      expect(await getFungibleCashOutAvailability(client, args)).toBe(
+        "use-preview",
+      );
+    },
+  );
+
+  test("does not infer other terminals, wrong-chain clients or anonymous holders", async () => {
+    const { client, getBlockNumber } = fixture();
+    for (const request of [
+      { ...args, terminal },
+      { ...args, holder: zeroAddress },
+      { ...args, chainId: 1 as const },
+    ]) {
+      expect(await getFungibleCashOutAvailability(client, request)).toBe(
+        "use-preview",
+      );
+    }
+    expect(getBlockNumber).not.toHaveBeenCalled();
+    getBlockNumber.mockRejectedValueOnce(new Error("offline"));
+    expect(await getFungibleCashOutAvailability(client, args)).toBe(
+      "use-preview",
+    );
   });
 });

@@ -4,6 +4,7 @@ import {
   PublicClient,
   decodeAbiParameters,
   encodeAbiParameters,
+  zeroAddress,
 } from "viem";
 import {
   jbMultiTerminalAbi,
@@ -14,6 +15,12 @@ import { createHookMetadata, hookMetadataId } from "../utils/hook.js";
 import { NATIVE_TOKEN_CURRENCY_ID } from "./currency.js";
 import { matchKnownRevert } from "./executionErrors.js";
 import { cashOutCountAfterRevnetFee } from "./revnets.js";
+import { MAX_CASH_OUT_TAX_RATE } from "../constants.js";
+import {
+  extraDataHookOfAbi,
+  tiered721HookOfAbi,
+} from "./omnichainHookReads.js";
+import { getCurrentRuleset } from "./rulesets.js";
 import { v6Address, v6Deployments } from "./types.js";
 import {
   buildUniswapV4ExactInputSwapTx,
@@ -22,6 +29,109 @@ import {
   type UniswapV4PoolKey,
   type UniswapV4SwapTxRequest,
 } from "./uniswapV4.js";
+
+/**
+ * Explain the current treasury redemption policy for a fungible holder using
+ * empty hook metadata. This diagnostic supplies no quote for a transaction.
+ * Market sales, bridges and NFT redemptions can have different outcomes.
+ */
+export async function getFungibleCashOutAvailability(
+  client: PublicClient,
+  {
+    chainId,
+    projectId,
+    terminal,
+    holder,
+  }: {
+    chainId: JBChainId;
+    projectId: bigint;
+    terminal: Address;
+    holder: Address;
+  },
+): Promise<"disabled-by-tax" | "use-preview"> {
+  try {
+    if (
+      client.chain?.id !== chainId ||
+      holder.toLowerCase() === zeroAddress ||
+      terminal.toLowerCase() !==
+        v6Address("JBMultiTerminal", chainId).toLowerCase()
+    )
+      return "use-preview";
+
+    // This terminal's store and controller read the same immutable RULESETS.
+    const blockNumber = await client.getBlockNumber();
+    const { ruleset, metadata } = await getCurrentRuleset(client, {
+      chainId,
+      projectId,
+      blockNumber,
+    });
+    if (!ruleset.id || metadata.cashOutTaxRate !== MAX_CASH_OUT_TAX_RATE)
+      return "use-preview";
+    if (!metadata.useDataHookForCashOut || metadata.dataHook === zeroAddress)
+      return "disabled-by-tax";
+
+    const deployer = v6Address("JBOmnichainDeployer", chainId);
+    if (metadata.dataHook.toLowerCase() !== deployer.toLowerCase())
+      return "use-preview";
+    const hookRead = {
+      address: deployer,
+      blockNumber,
+      args: [projectId, BigInt(ruleset.id)] as const,
+    };
+    const [tier, extra, registry] = await Promise.all([
+      client.readContract({
+        ...hookRead,
+        abi: tiered721HookOfAbi,
+        functionName: "tiered721HookOf",
+      }),
+      client.readContract({
+        ...hookRead,
+        abi: extraDataHookOfAbi,
+        functionName: "extraDataHookOf",
+      }),
+      client.readContract({
+        address: deployer,
+        blockNumber,
+        abi: suckerRegistryReadAbi,
+        functionName: "SUCKER_REGISTRY",
+      }),
+    ]);
+    if (
+      (tier[0] !== zeroAddress && tier[1]) ||
+      (extra.dataHook !== zeroAddress && extra.useDataHookForCashOut)
+    ) {
+      return "use-preview";
+    }
+    const isBridge = await client.readContract({
+      address: registry,
+      blockNumber,
+      abi: suckerRegistryReadAbi,
+      functionName: "isSuckerOf",
+      args: [projectId, holder],
+    });
+    return isBridge === false ? "disabled-by-tax" : "use-preview";
+  } catch {
+    return "use-preview";
+  }
+}
+
+// Keep the full registry and deployer ABIs out of the client cash-out path.
+const suckerRegistryReadAbi = [
+  {
+    type: "function",
+    name: "SUCKER_REGISTRY",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [{ type: "address" }],
+  },
+  {
+    type: "function",
+    name: "isSuckerOf",
+    stateMutability: "view",
+    inputs: [{ type: "uint256" }, { type: "address" }],
+    outputs: [{ type: "bool" }],
+  },
+] as const;
 
 /**
  * A prepared `cashOutTokensOf` transaction request, accepted as-is by viem's
@@ -508,6 +618,48 @@ export type BestCashOutRoute =
       zeroForOne: boolean;
     };
 
+interface DirectSwapQuoteInputs {
+  directSwapQuote?: bigint | null;
+  directSwapPoolKey?: UniswapV4PoolKey;
+  directSwapZeroForOne?: boolean;
+  spendableProjectTokenCount?: bigint;
+  cashOutCount: bigint;
+  slippageBps?: bigint;
+}
+
+type DirectCashOutSwapCandidate = Omit<
+  Extract<BestCashOutRoute, { kind: "direct-swap" }>,
+  "cashOut"
+>;
+
+/** Evaluate an independently quoted pool sale of already-claimed tokens. */
+export function getDirectCashOutSwapCandidate({
+  directSwapQuote,
+  directSwapPoolKey,
+  directSwapZeroForOne,
+  spendableProjectTokenCount = 0n,
+  cashOutCount,
+  slippageBps = DEFAULT_CASH_OUT_SLIPPAGE_BPS,
+}: DirectSwapQuoteInputs): DirectCashOutSwapCandidate | null {
+  if (
+    !directSwapQuote ||
+    directSwapQuote <= 0n ||
+    !directSwapPoolKey ||
+    directSwapZeroForOne === undefined ||
+    cashOutCount <= 0n ||
+    spendableProjectTokenCount < cashOutCount
+  )
+    return null;
+
+  return {
+    kind: "direct-swap",
+    expectedReturn: directSwapQuote,
+    minimumReturn: slippageFloor(directSwapQuote, slippageBps),
+    poolKey: directSwapPoolKey,
+    zeroForOne: directSwapZeroForOne,
+  };
+}
+
 /**
  * Pick the executable exit which guarantees the holder the most reclaim token.
  *
@@ -518,48 +670,17 @@ export type BestCashOutRoute =
  */
 export function chooseBestCashOutRoute({
   cashOut,
-  directSwapQuote,
-  directSwapPoolKey,
-  directSwapZeroForOne,
-  spendableProjectTokenCount = 0n,
-  cashOutCount,
-  slippageBps = DEFAULT_CASH_OUT_SLIPPAGE_BPS,
-}: {
-  cashOut: CashOutRoute;
-  directSwapQuote?: bigint | null;
-  directSwapPoolKey?: UniswapV4PoolKey;
-  directSwapZeroForOne?: boolean;
-  spendableProjectTokenCount?: bigint;
-  cashOutCount: bigint;
-  slippageBps?: bigint;
-}): BestCashOutRoute {
-  const cashOutCandidate: BestCashOutRoute = {
+  ...swapInputs
+}: DirectSwapQuoteInputs & { cashOut: CashOutRoute }): BestCashOutRoute {
+  const swap = getDirectCashOutSwapCandidate(swapInputs);
+  if (swap && swap.minimumReturn > cashOut.expectedReturn)
+    return { ...swap, cashOut };
+
+  return {
     kind: "cash-out",
     expectedReturn: cashOut.expectedReturn,
     minimumReturn: cashOut.minimumReturn,
     cashOut,
-  };
-  if (
-    !directSwapQuote ||
-    directSwapQuote <= 0n ||
-    !directSwapPoolKey ||
-    directSwapZeroForOne === undefined ||
-    cashOutCount <= 0n ||
-    spendableProjectTokenCount < cashOutCount
-  ) {
-    return cashOutCandidate;
-  }
-
-  const minimumReturn = slippageFloor(directSwapQuote, slippageBps);
-  if (minimumReturn <= cashOut.expectedReturn) return cashOutCandidate;
-
-  return {
-    kind: "direct-swap",
-    expectedReturn: directSwapQuote,
-    minimumReturn,
-    cashOut,
-    poolKey: directSwapPoolKey,
-    zeroForOne: directSwapZeroForOne,
   };
 }
 

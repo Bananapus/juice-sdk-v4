@@ -1,3 +1,4 @@
+import { extraDataHookOfAbi } from "./omnichainHookReads.js";
 import {
   Address,
   Hex,
@@ -384,30 +385,6 @@ const QUOTABLE_BUYBACKS = ["current", "previous", "v2"] as const;
  * the omnichain deployer forwarding to it, rather than the registry. The hook
  * then reads only metadata keyed to its own address.
  */
-// Only this read of the omnichain deployer: its full ABI would weigh on every pay card.
-const extraDataHookOfAbi = [
-  {
-    type: "function",
-    name: "extraDataHookOf",
-    stateMutability: "view",
-    inputs: [
-      { name: "projectId", type: "uint256" },
-      { name: "rulesetId", type: "uint256" },
-    ],
-    outputs: [
-      {
-        name: "hook",
-        type: "tuple",
-        components: [
-          { name: "dataHook", type: "address" },
-          { name: "useDataHookForPay", type: "bool" },
-          { name: "useDataHookForCashOut", type: "bool" },
-        ],
-      },
-    ],
-  },
-] as const;
-
 async function directBuybackHookOf(
   client: PublicClient,
   chainId: JBChainId,

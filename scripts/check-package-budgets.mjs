@@ -400,9 +400,11 @@ const budgets = {
     // patches measure 1,987,470 B packed and 25,427,921 B unpacked before release notes.
     // Full issuance protection and buyback quote evidence use existing payment modules.
     // Both the source and generated 6.11.3 package measure 25,434,877 B unpacked.
-    packed: 1_989_000,
-    unpacked: 25_436_000,
-    entries: 1_971,
+    // The shared hook read ABIs and fungible cash-out diagnostic measure
+    // 2,000,604 bytes packed, 25,454,087 bytes unpacked and 1,979 entries.
+    packed: 2_002_000,
+    unpacked: 25_456_000,
+    entries: 1_979,
   },
   "@bananapus/nana-sdk-react": {
     directory: "packages/react",

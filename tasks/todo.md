@@ -506,3 +506,19 @@ Core type checks and both module builds passed. The package dry run on top of #3
 The new SDK returned a minimum of 100 GLAMSTERDAMNED with and without tier 1 for the same 0.01 ETH SOS payment at Ethereum block 26,601,424. Previously it returned 99 in both cases. All 183 targeted payment, route and failure tests passed, as did core type checks and the ESM build. The changeset requests a core patch.
 
 All 4,033 core tests passed. The release dry run includes the generated 6.11.3 changelog and passes all public entry point and archive budgets with the repository’s pinned Node version. The core archive measures 25,434,877 bytes unpacked in both the source and release check. Only its unpacked ceiling changed.
+
+## Plan refinement
+
+- **Objective:** Let clients explain a proven 100% fungible cash-out tax for an ordinary wallet.
+- **System fit:** SDK reads one block of canonical protocol state, clients display the outcome, and existing preview and write paths retain authority over quotes and transactions.
+- **Reuse and simplicity:** Reuse the current ruleset reader and both existing deployer read ABIs. Keep one policy diagnostic. Extract the existing protected direct-sale candidate so a separate real market quote remains usable when treasury cash-outs are disabled.
+- **Evidence and unknowns:** The canonical terminal store and controller share RULESETS. The official deployer can override the tax for bridges and through active downstream hooks. Unknown deployments or failed reads need an actual preview.
+- **Verification:** Exercise no-hook, delegated hooks, bridge holder, unsupported terminal, missing evidence and same-block reads. Run core tests, type checks, builds and release CI.
+- **Resource budget:** Query downstream state only for the current omnichain deployer at 100% tax. Use mocked fixtures and the normal patch release process.
+
+- [x] Implement the two public readers and test their policy, quote and failure boundaries.
+- [ ] Verify publication after the source and generated release pull requests merge.
+
+### Review
+
+The 218 affected core tests, core type checks and ESM/CJS builds passed. A one-wei pool quote retains a positive minimum. The package dry run measured 2,000,604 bytes packed and 25,454,087 bytes unpacked across 1,979 files.
