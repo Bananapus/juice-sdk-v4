@@ -17,7 +17,7 @@ import {
 } from "../generated/juicebox.js";
 import { JBChainId } from "../types.js";
 import { createHookMetadata, hookMetadataId } from "../utils/hook.js";
-import { slippageFloor } from "./cashOut.js";
+import { requireSlippageBps, slippageFloor } from "./cashOut.js";
 import { getAccountingContexts } from "./terminals.js";
 import { isV6Deployment, v6Address } from "./types.js";
 import { quoteUniswapV3ExactInputSingle } from "./uniswapV3.js";
@@ -468,6 +468,10 @@ export interface PreparedUserPay {
   metadata: Hex;
   preview: PayPreview;
   minReturnedTokens: bigint;
+  /** Always returned by prepareUserPay. Issuance protects the full prepared mint. A buyback
+   * discounts only the confirmed swap. A buyback fallback protects mint entitlement when
+   * the original preview includes a swap but no protected market quote was accepted. */
+  minimumBasis?: "issuance" | "buyback" | "buyback-fallback";
   /**
    * True when a quote could not be read, even on a retry, on a payment the
    * buyback hook would not swap (it mints, or a router converts the payment),
@@ -571,7 +575,7 @@ function poolCannotFill(error: unknown): boolean {
   );
 }
 
-/** `prepareUserPay`'s tolerance on its quote and fallback minimum: 1%. */
+/** Default tolerance on the swap portion of a confirmed buyback quote (1%). */
 export const PAY_DEFAULT_SLIPPAGE_BPS = 100n;
 
 /**
@@ -1017,8 +1021,8 @@ async function routedBuybackSpecOf(
  * deployer) instead of through the registry, the metadata is keyed to the hook,
  * which reads nothing else.
  *
- * @param args.slippageBps Tolerance on the pool quote and on the fallback
- * minimum. Defaults to {@link PAY_DEFAULT_SLIPPAGE_BPS}.
+ * @param args.slippageBps Tolerance on a confirmed buyback swap quote. Issuance is protected
+ * in full, including when a router converts the payment first. Defaults to {@link PAY_DEFAULT_SLIPPAGE_BPS}.
  * @param args.skipSplits Whether the beneficiary keeps the swapped tokens
  * without the reserved split. Defaults to true, as a person's pay card does;
  * pass false for payments that should honor the project's splits, such as
@@ -1037,6 +1041,7 @@ export async function prepareUserPay(
     skipSplits?: boolean;
   },
 ): Promise<PreparedUserPay> {
+  requireSlippageBps(slippageBps);
   const { chainId, projectId, token } = args;
   let metadata = buildUserPayMetadata({ chainId, tiers, skipSplits });
   let read = await readPay(client, { ...args, metadata });
@@ -1058,20 +1063,22 @@ export async function prepareUserPay(
       "The project's buyback hook swaps with an unknown specification, so no safe minimum can be set.",
     );
   }
+  const isRouter =
+    args.terminal.toLowerCase() !==
+    v6Address("JBMultiTerminal", chainId).toLowerCase();
+  const swaps = !!buyback && !buyback.noop && buyback.amountToSwapWith !== 0n;
+  // A direct terminal can issue additional tokens alongside the buyback hook. A router's
+  // preview already folds the hook's tokens into its count, so do not add those twice.
+  const mintMinimum = swaps
+    ? mintEntitlementOf(buyback, weight) +
+      (isRouter ? 0n : terminalBeneficiaryTokenCount)
+    : preview.beneficiaryTokenCount;
   const fallback: PreparedUserPay = {
     metadata,
     preview,
-    minReturnedTokens: slippageFloor(
-      buyback && !buyback.noop
-        ? // The swap and the leftover mint each round down once.
-          maxBigInt(mintEntitlementOf(buyback, weight) - 2n, 0n)
-        : terminalBeneficiaryTokenCount,
-      slippageBps,
-    ),
+    minReturnedTokens: mintMinimum,
+    minimumBasis: swaps ? "buyback-fallback" : "issuance",
   };
-  // The hook would swap: a failed read or a zero minimum refuses the payment
-  // instead of sending it without the pool's protection.
-  const swaps = !!buyback && !buyback.noop && buyback.amountToSwapWith !== 0n;
   const mintPath = (): PreparedUserPay => {
     if (swaps && fallback.minReturnedTokens === 0n) {
       throw new PaySwapQuoteFailedError();
@@ -1142,9 +1149,6 @@ export async function prepareUserPay(
       }
     }
   };
-  const isRouter =
-    args.terminal.toLowerCase() !==
-    v6Address("JBMultiTerminal", chainId).toLowerCase();
   if (!buyback && isRouter) {
     // The router previews minting on its conversion's floor, which sits up to
     // its sigmoid slippage below the pool's quote. Require what minting the
@@ -1188,10 +1192,8 @@ export async function prepareUserPay(
       return {
         metadata,
         preview: routed.preview,
-        minReturnedTokens: slippageFloor(
-          routed.preview.beneficiaryTokenCount,
-          slippageBps,
-        ),
+        minReturnedTokens: routed.preview.beneficiaryTokenCount,
+        minimumBasis: "issuance",
       };
     });
   }
@@ -1257,7 +1259,15 @@ export async function prepareUserPay(
       if (poolCannotFill(error)) return mintPath();
       throw error;
     }
-    const minimumSwapAmountOut = slippageFloor(quote, slippageBps);
+    const minimumSwapAmountOut = maxBigInt(
+      slippageFloor(quote, slippageBps),
+      swap.minimumSwapAmountOut,
+    );
+    if (minimumSwapAmountOut > quote) {
+      // On an active swap, never replace a stricter hook floor with a weaker mint minimum.
+      if (swaps) throw new PaySwapQuoteFailedError();
+      return mintPath();
+    }
     // The pool loses to minting: leave the payment on the mint path.
     if (minimumSwapAmountOut <= swap.tokenCountWithoutHook) return mintPath();
     const quotedMetadata = buildUserPayMetadata({
@@ -1287,19 +1297,17 @@ export async function prepareUserPay(
     const quotedSpec = quotedSpecs.find(
       (s) => s.hook.toLowerCase() === buyback.hook.toLowerCase(),
     );
-    if (
-      swaps &&
-      quotedSpec &&
-      !quotedSpec.noop &&
-      !decodeBuybackPaySpec(quotedSpec, buyback.reservedPercent)
-    ) {
+    const decodedQuote =
+      quotedSpec && decodeBuybackPaySpec(quotedSpec, buyback.reservedPercent);
+    if (swaps && quotedSpec && !quotedSpec.noop && !decodedQuote) {
       throw new PaySwapQuoteFailedError();
     }
     if (
       !quotedSpec ||
       quotedSpec.noop ||
-      decodeBuybackPaySpec(quotedSpec, buyback.reservedPercent)?.poolId !==
-        buyback.poolId
+      !decodedQuote ||
+      decodedQuote.amountToSwapWith === 0n ||
+      decodedQuote.poolId !== buyback.poolId
     ) {
       return mintPath();
     }
@@ -1331,6 +1339,7 @@ export async function prepareUserPay(
       metadata: quotedMetadata,
       preview: settle(quote),
       minReturnedTokens: settle(minimumSwapAmountOut).beneficiaryTokenCount,
+      minimumBasis: "buyback",
     };
   });
 }

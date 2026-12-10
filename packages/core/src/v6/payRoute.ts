@@ -6,8 +6,10 @@ import {
 } from "viem";
 import { NATIVE_TOKEN } from "../constants.js";
 import type { JBChainId } from "../types.js";
+import { slippageFloor } from "./cashOut.js";
 import {
   buildPayTx,
+  PAY_DEFAULT_SLIPPAGE_BPS,
   PaySwapQuoteFailedError,
   prepareUserPay,
   type PreparedUserPay,
@@ -96,6 +98,36 @@ async function runPay(
   }
 }
 
+/** Protect the executable offer without relaxing the minimum already enforced by the terminal and hook. */
+function simulatedRoute(
+  route: BestUserPay,
+  tokenCount: bigint,
+  slippageBps: bigint,
+): BestUserPay {
+  let minimum = route.minReturnedTokens;
+  if (route.minimumBasis === "issuance" && tokenCount > minimum) {
+    minimum = tokenCount;
+  } else if (
+    route.minimumBasis === "buyback" &&
+    tokenCount > route.preview.beneficiaryTokenCount
+  ) {
+    // Keep the original protection for minted tokens. Taking the difference of floors
+    // applies tolerance to the improvement without rounding the original quote twice.
+    const previewFloor = slippageFloor(
+      route.preview.beneficiaryTokenCount,
+      slippageBps,
+    );
+    const simulatedFloor = slippageFloor(tokenCount, slippageBps);
+    minimum =
+      simulatedFloor + (minimum > previewFloor ? minimum - previewFloor : 0n);
+  }
+  return {
+    ...route,
+    simulatedTokenCount: tokenCount,
+    minReturnedTokens: minimum,
+  };
+}
+
 function isBetter(candidate: BestUserPay, current: BestUserPay): boolean {
   const ours = candidate.preview.beneficiaryTokenCount;
   const theirs = current.preview.beneficiaryTokenCount;
@@ -131,7 +163,8 @@ function isBetter(candidate: BestUserPay, current: BestUserPay): boolean {
  * dropped while another is left; when every one reverts there is nothing better
  * to pick, the previews decide, and sending the payment reports the revert.
  * When every remaining candidate ran, the one
- * delivering the most tokens wins and carries `simulatedTokenCount`; when one
+ * delivering the most tokens wins and carries `simulatedTokenCount`. Its issuance
+ * is protected in full, and a buyback keeps the exact mint portion of its floor. When one
  * could not be run (an RPC without call overrides), the previews decide as
  * before. ERC-20 payments are not run: they need the payer's approval first.
  */
@@ -186,10 +219,13 @@ export async function prepareBestUserPay(
     // only when every route left has one.
     if (live.length)
       routes = live.every((route) => typeof count.get(route) === "bigint")
-        ? live.map((route) => ({
-            ...route,
-            simulatedTokenCount: count.get(route) as bigint,
-          }))
+        ? live.map((route) =>
+            simulatedRoute(
+              route,
+              count.get(route) as bigint,
+              args.slippageBps ?? PAY_DEFAULT_SLIPPAGE_BPS,
+            ),
+          )
         : live;
   }
   let best: BestUserPay | null = null;

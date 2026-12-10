@@ -159,6 +159,54 @@ describe("prepareBestUserPay", () => {
       expect(mocks.prepare.mock.calls[0][1]).not.toHaveProperty("simulateFrom");
     });
 
+    it.each([
+      // Pure issuance protects every token actually offered. A token gain on a buyback
+      // fallback is not evidence of deterministic issuance or a protected pool quote.
+      ["issuance", 1_000n, 1_200n, 500n, 1_200n],
+      ["buyback-fallback", 1_000n, 1_200n, 500n, 1_000n],
+      // The prepared quote includes 500 mint + 500 pool tokens. Its mint portion stays whole.
+      ["buyback", 995n, 1_200n, undefined, 1_193n],
+      ["buyback", 975n, 1_200n, 500n, 1_165n],
+      ["buyback", 995n, 998n, undefined, 995n],
+    ] as const)(
+      "protects the %s offer at a prepared minimum of %s when execution returns %s",
+      async (minimumBasis, floor, result, slippageBps, expected) => {
+        answers({
+          [MULTI]: { ...quote(1_000n), minReturnedTokens: floor, minimumBasis },
+          [ROUTER]: quote(10n),
+        });
+        const best = await prepareBestUserPay(
+          runs({ [MULTI]: result, [ROUTER]: 10n }),
+          {
+            ...args,
+            simulateFrom: PAYER,
+            slippageBps,
+          },
+        );
+        expect(best).toMatchObject({
+          terminal: MULTI,
+          minReturnedTokens: expected,
+          simulatedTokenCount: result,
+        });
+      },
+    );
+
+    it("rounds the improved buyback offer only once", async () => {
+      answers({
+        [MULTI]: {
+          ...quote(150n),
+          minReturnedTokens: 148n,
+          minimumBasis: "buyback",
+        },
+        [ROUTER]: quote(10n),
+      });
+      const result = await prepareBestUserPay(
+        runs({ [MULTI]: 300n, [ROUTER]: 10n }),
+        { ...args, simulateFrom: PAYER },
+      );
+      expect(result?.minReturnedTokens).toBe(297n);
+    });
+
     it("drops a route whose payment reverts when another runs", async () => {
       answers({ [MULTI]: quote(100n), [ROUTER]: quote(120n) });
       await expect(

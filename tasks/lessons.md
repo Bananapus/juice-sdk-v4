@@ -5,3 +5,5 @@
 Treat an unanswered network fee simulation as an unknown outcome. Keep the payment unsent and retryable. Reserve a predicted failure for a reported revert or an identified cause such as insufficient funds. The funding flow test covers the recovered request.
 
 An optional protocol-fee return estimate interferes with ordinary payments and shop purchases. Exclude pay at the shared review eligibility rule so a purchase starts no advisory reads and keeps its normal confirmation action.
+
+A prepared payment protects the full beneficiary issuance. Apply the payer’s tolerance only to the market-dependent buyback portion. Keep the displayed quote, audit and transaction bound to the same protected minimum.

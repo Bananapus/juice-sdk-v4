@@ -298,7 +298,7 @@ export const DEFAULT_CASH_OUT_SLIPPAGE_BPS = 100n;
 
 const MAX_BPS = 10_000n;
 
-function requireBps(slippageBps: bigint): bigint {
+export function requireSlippageBps(slippageBps: bigint): bigint {
   if (slippageBps < 0n || slippageBps >= MAX_BPS) {
     throw new Error("Slippage basis points must be in [0, 10000)");
   }
@@ -318,7 +318,7 @@ export function slippageFloor(
   quoted: bigint,
   slippageBps: bigint = DEFAULT_CASH_OUT_SLIPPAGE_BPS,
 ): bigint {
-  requireBps(slippageBps);
+  requireSlippageBps(slippageBps);
   if (quoted <= 0n) return 0n;
   const floor = (quoted * (MAX_BPS - slippageBps)) / MAX_BPS;
   return floor > 0n ? floor : 1n;
@@ -664,7 +664,7 @@ export function resolveCashOutRoute({
   feeFreeSurplus?: bigint;
   slippageBps?: bigint;
 }): CashOutRoute {
-  requireBps(slippageBps);
+  requireSlippageBps(slippageBps);
   const treasuryProtocolFee = cashOutProtocolFee({
     reclaimAmount,
     cashOutTaxRate,

@@ -794,6 +794,67 @@ describe("prepareUserPay", () => {
     });
   });
 
+  test.each([false, true])(
+    "protects the full 0.01 ETH issuance with shop tier=%s, regardless of payer tolerance",
+    async (withTier) => {
+      const issued = 100n * 10n ** 18n;
+      const tiers = withTier
+        ? { metadataIdTarget: destination, tierIdsToMint: [1n] }
+        : undefined;
+      const { client, calls } = mockClient({
+        terminalCounts: [issued, 0n],
+        ...(withTier ? { spec: "0x", specHook: destination } : {}),
+      });
+      const prepared = await prepareUserPay(client, {
+        ...args,
+        amount: 10n ** 16n,
+        tiers,
+        slippageBps: 2500n,
+      });
+      expect(prepared).toMatchObject({
+        preview: { beneficiaryTokenCount: issued },
+        minReturnedTokens: issued,
+        minimumBasis: "issuance",
+      });
+      expect(calls.some((call) => call.data)).toBe(false);
+    },
+  );
+
+  test("protects zero issuance without applying a market tolerance", async () => {
+    const { client } = mockClient({ terminalCounts: [0n, 25n] });
+    expect(await prepareUserPay(client, args)).toMatchObject({
+      minReturnedTokens: 0n,
+      minimumBasis: "issuance",
+    });
+    await expect(
+      prepareUserPay(client, { ...args, slippageBps: -1n }),
+    ).rejects.toThrow(/slippage/i);
+  });
+
+  test("retains a stricter existing hook floor when the payer allows more tolerance", async () => {
+    const { client } = mockClient({
+      spec: swapSpec({ minimumSwapAmountOut: 9950n }),
+    });
+    const prepared = await prepareUserPay(client, {
+      ...args,
+      slippageBps: 500n,
+    });
+    expect(explicitMinimumOf(prepared.metadata)).toBe(9950n);
+    expect(prepared).toMatchObject({
+      minReturnedTokens: 9950n,
+      minimumBasis: "buyback",
+    });
+  });
+
+  test("refuses an active swap when the pool quote can no longer meet its stricter floor", async () => {
+    const { client } = mockClient({
+      spec: swapSpec({ minimumSwapAmountOut: 10001n }),
+    });
+    await expect(prepareUserPay(client, args)).rejects.toBeInstanceOf(
+      PaySwapQuoteFailedError,
+    );
+  });
+
   test("keeps the mint path when the hook rejects the quoted minimum", async () => {
     // The quoter crossed to liquidity beyond the current tick; the hook sees none.
     const { client } = mockClient({
@@ -820,7 +881,8 @@ describe("prepareUserPay", () => {
     expect(await prepareUserPay(client, args)).toEqual({
       metadata: buildUserPayMetadata({ chainId: 8453 }),
       preview: { beneficiaryTokenCount: 40n, reservedTokenCount: 10n },
-      minReturnedTokens: 39n,
+      minReturnedTokens: 40n,
+      minimumBasis: "issuance",
     });
   });
 
@@ -835,7 +897,7 @@ describe("prepareUserPay", () => {
           : { spec: new Error("request timed out") },
     });
     const prepared = await prepareUserPay(client, args);
-    expect(prepared.minReturnedTokens).toBe(39n);
+    expect(prepared.minReturnedTokens).toBe(40n);
     expect(prepared.quoteFailed).toBe(true);
   });
 
@@ -946,7 +1008,8 @@ describe("prepareUserPay", () => {
     expect(await prepareUserPay(client, args)).toEqual({
       metadata: buildUserPayMetadata({ chainId: 8453 }),
       preview: { beneficiaryTokenCount: 100n, reservedTokenCount: 25n },
-      minReturnedTokens: 99n,
+      minReturnedTokens: 100n,
+      minimumBasis: "issuance",
     });
   });
 
@@ -996,7 +1059,7 @@ describe("prepareUserPay", () => {
       expect(prepared.metadata).toEqual(
         buildUserPayMetadata({ chainId: 8453 }),
       );
-      expect(prepared.minReturnedTokens).toBe(47n);
+      expect(prepared.minReturnedTokens).toBe(50n);
     };
 
     test("quotes the pool in the converted token on what the hook receives from the quoted conversion", async () => {
@@ -1204,7 +1267,8 @@ describe("prepareUserPay", () => {
           expect(prepared).toEqual({
             metadata: buildUserPayMetadata({ chainId: 8453 }),
             preview: { beneficiaryTokenCount: 800n, reservedTokenCount: 200n },
-            minReturnedTokens: 792n,
+            minReturnedTokens: 800n,
+            minimumBasis: "issuance",
           });
           expect(reads(calls, ["previewTerminalPayOf"])).toEqual([
             [
@@ -1237,7 +1301,7 @@ describe("prepareUserPay", () => {
           gatewayRouter: previousRouter,
         });
         const prepared = await prepareUserPay(client, routerArgs);
-        expect(prepared.minReturnedTokens).toBe(792n);
+        expect(prepared.minReturnedTokens).toBe(800n);
         expect(
           calls
             .filter((c) => c.functionName === "previewTerminalPayOf")
@@ -1265,7 +1329,7 @@ describe("prepareUserPay", () => {
       ])("keeps the router's floor when %s", async (_, path) => {
         const { client, calls } = mockClient({ ...minting, ...path });
         const prepared = await prepareUserPay(client, routerArgs);
-        expect(prepared.minReturnedTokens).toBe(633n);
+        expect(prepared.minReturnedTokens).toBe(640n);
         expect(prepared.quoteFailed).toBeUndefined();
         expect(calls.some((c) => c.data)).toBe(false);
       });
@@ -1276,7 +1340,7 @@ describe("prepareUserPay", () => {
           contextTokens: [weth],
         });
         const prepared = await prepareUserPay(client, routerArgs);
-        expect(prepared.minReturnedTokens).toBe(633n);
+        expect(prepared.minReturnedTokens).toBe(640n);
         expect(prepared.quoteFailed).toBeUndefined();
         expect(calls.some((c) => c.data)).toBe(false);
       });
@@ -1287,14 +1351,14 @@ describe("prepareUserPay", () => {
           ...args,
           chainId: 11155420,
         });
-        expect(prepared.minReturnedTokens).toBe(633n);
+        expect(prepared.minReturnedTokens).toBe(640n);
         expect(prepared.quoteFailed).toBeUndefined();
       });
 
       test("leaves another terminal's payment alone", async () => {
         const { client, calls } = mockClient(minting);
         const prepared = await prepareUserPay(client, args);
-        expect(prepared.minReturnedTokens).toBe(633n);
+        expect(prepared.minReturnedTokens).toBe(640n);
         expect(
           calls.some((c) => c.functionName === "previewSwapAmountOutOf"),
         ).toBe(false);
@@ -1309,7 +1373,7 @@ describe("prepareUserPay", () => {
           contextTokens: contextTokens as Address[],
         });
         const prepared = await prepareUserPay(client, routerArgs);
-        expect(prepared.minReturnedTokens).toBe(633n);
+        expect(prepared.minReturnedTokens).toBe(640n);
         expect(prepared.quoteFailed).toBeUndefined();
       });
 
@@ -1320,13 +1384,13 @@ describe("prepareUserPay", () => {
         });
         expect(
           (await prepareUserPay(client, routerArgs)).minReturnedTokens,
-        ).toBe(633n);
+        ).toBe(640n);
       });
 
       test("says so when the conversion cannot be quoted", async () => {
         const { client } = mockClient({ ...minting, conversion: undefined });
         const prepared = await prepareUserPay(client, routerArgs);
-        expect(prepared.minReturnedTokens).toBe(633n);
+        expect(prepared.minReturnedTokens).toBe(640n);
         expect(prepared.quoteFailed).toBe(true);
       });
     });
@@ -1558,7 +1622,8 @@ describe("prepareUserPay", () => {
     expect(await prepareUserPay(client, args)).toEqual({
       metadata: buildUserPayMetadata({ chainId: 8453 }),
       preview: { beneficiaryTokenCount: 900n, reservedTokenCount: 0n },
-      minReturnedTokens: 47n,
+      minReturnedTokens: 50n,
+      minimumBasis: "buyback-fallback",
     });
     expect(calls.filter((c) => c.data)).toHaveLength(1);
   });
@@ -1592,7 +1657,7 @@ describe("prepareUserPay", () => {
   });
 
   describe("on a swap route", () => {
-    // A mint entitlement of 2 floors to a zero minimum.
+    // A swap without a mint entitlement has no safe fallback minimum.
     const tinySpec = swapSpec({ tokenCountWithoutHook: 2n });
     const refused = async (prepared: Promise<unknown>) => {
       const error = await prepared.then(
@@ -1654,7 +1719,7 @@ describe("prepareUserPay", () => {
       // No accepted token has the spec's pool, so nothing is quoted.
       const { client, calls } = mockClient({
         spec: swapSpec({
-          tokenCountWithoutHook: 2n,
+          tokenCountWithoutHook: 0n,
           poolId: `0x${"ab".repeat(32)}`,
         }),
       });
@@ -1699,7 +1764,7 @@ describe("prepareUserPay", () => {
         spec: swapSpec({ amountToSwapWith: 1n << 128n }),
       });
       const prepared = await prepareUserPay(client, args);
-      expect(prepared.minReturnedTokens).toBe(47n);
+      expect(prepared.minReturnedTokens).toBe(50n);
       expect(prepared.quoteFailed).toBe(true);
       expect(calls.some((c) => c.data)).toBe(false);
     });
@@ -1715,7 +1780,7 @@ describe("prepareUserPay", () => {
             : { spec: "0x1234", noop: false },
       });
       const prepared = await prepareUserPay(client, args);
-      expect(prepared.minReturnedTokens).toBe(39n);
+      expect(prepared.minReturnedTokens).toBe(40n);
       expect(prepared.quoteFailed).toBeUndefined();
     });
 
@@ -1751,7 +1816,7 @@ describe("prepareUserPay", () => {
         } as never,
         args,
       );
-      expect(prepared.minReturnedTokens).toBe(47n);
+      expect(prepared.minReturnedTokens).toBe(50n);
       expect(prepared.quoteFailed).toBe(true);
     });
 
@@ -1790,7 +1855,7 @@ describe("prepareUserPay", () => {
         } as never,
         args,
       );
-      expect(prepared.minReturnedTokens).toBe(47n);
+      expect(prepared.minReturnedTokens).toBe(50n);
       expect(prepared.quoteFailed).toBe(true);
     });
 
@@ -1802,7 +1867,7 @@ describe("prepareUserPay", () => {
         quote: new Error("quoter reverted"),
       });
       const prepared = await prepareUserPay(client, args);
-      expect(prepared.minReturnedTokens).toBe(39n);
+      expect(prepared.minReturnedTokens).toBe(40n);
       expect(prepared.quoteFailed).toBe(true);
     });
   });
@@ -1869,7 +1934,7 @@ describe("prepareUserPay", () => {
       beneficiaryTokenCount: 1_200n,
       reservedTokenCount: 300n,
     });
-    expect(prepared.minReturnedTokens).toBe(790n);
+    expect(prepared.minReturnedTokens).toBe(800n);
     expect(prepared.metadata).toEqual(buildUserPayMetadata({ chainId: 8453 }));
   });
 
@@ -1878,7 +1943,7 @@ describe("prepareUserPay", () => {
       terminalCounts: [200n, 50n],
       hook: "0x0000000000000000000000000000000000000000",
     });
-    expect((await prepareUserPay(client, args)).minReturnedTokens).toBe(198n);
+    expect((await prepareUserPay(client, args)).minReturnedTokens).toBe(200n);
   });
 
   test("a payment without hook specs never needs the registry", async () => {
@@ -1886,7 +1951,7 @@ describe("prepareUserPay", () => {
       terminalCounts: [200n, 50n],
       hook: new Error("rpc down"),
     });
-    expect((await prepareUserPay(client, args)).minReturnedTokens).toBe(198n);
+    expect((await prepareUserPay(client, args)).minReturnedTokens).toBe(200n);
     expect(calls.some((c) => c.functionName === "hookOf")).toBe(false);
   });
 
@@ -1987,8 +2052,8 @@ describe("prepareUserPay", () => {
     expect(prepared.metadata).toEqual(
       buildUserPayMetadata({ chainId: 8453, skipSplits: false }),
     );
-    // The beneficiary's 80% of a 1,000-token mint, less 2 for rounding, less 1%.
-    expect(prepared.minReturnedTokens).toBe(790n);
+    // Protect the beneficiary's full 80% of a 1,000-token mint.
+    expect(prepared.minReturnedTokens).toBe(800n);
   });
 
   // useDataHookForPay (bit 80) with the data hook packed at bits 82-241.
@@ -2135,7 +2200,7 @@ describe("prepareUserPay", () => {
     });
     const prepared = await prepareUserPay(client, args);
     expect(prepared.metadata).toEqual(buildUserPayMetadata({ chainId: 8453 }));
-    expect(prepared.minReturnedTokens).toBe(198n);
+    expect(prepared.minReturnedTokens).toBe(200n);
     expect(sentMetadata(calls)).toHaveLength(1);
     expect(calls.some((c) => c.functionName === "hookOf")).toBe(true);
   });

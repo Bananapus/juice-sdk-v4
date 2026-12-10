@@ -489,3 +489,20 @@ All 60 fee-monitor and React review tests passed. Payment-only reviews start no 
 The NFT suite passed all 49 tests, including the uint32 limit, ambiguous equality, explicit zero, conflicting input and unrelated receipt logs. The helper decoded `useVotingUnits=false` and returned price-based voting for Ethereum Juicebox SOS tier 1 from its public creation receipt.
 
 Core type checks and both module builds passed. The package dry run on top of #331 measured 1,987,470 bytes packed, 25,427,921 bytes unpacked, and 1,971 entries. The archive baseline includes patch notes.
+
+## Plan refinement
+
+- **Objective:** Protect every prepared issuance token. Apply tolerance only to a buyback quote that contributes to the selected payment. Expose the minimum’s basis to webclients.
+- **System fit:** `prepareUserPay` owns terminal preview, route proof and minimum. `prepareBestUserPay` selects or simulates that prepared route. Confirmations, audit copy and wallets consume the same minimum; the terminal enforces the beneficiary delta at execution. Keep failures retryable and contract submission unchanged.
+- **Reuse and simplicity:** Use existing spec decoding, mint entitlement, slippage floor and settlement calculation. Preserve explicit hook protection. Avoid market detection by configured hook name, price guesses or route labels.
+- **Evidence and unknowns:** Ethereum SOS pays 100 project tokens for 0.01 ETH with and without tier 1, while core 6.11.2 prepared 99. Its NFT hook forwards zero. Market swaps, no-op specs, failed reads and converted payments need distinct coverage.
+- **Verification:** Verify 100 with/without NFT metadata; custom tolerance and zero issuance; strict buyback floors, mint components, no-op and malformed specs; router quote/simulation and fallback; existing errors, all core tests, build, checked source PR. Release owner coordinates merge/version/publish.
+- **Resource budget:** Patch core and its current route tests, docs and changeset. Reuse fixtures and validate against the public pinned SOS block without signing or sending anything.
+
+- [x] Implement protected issuance and buyback-only tolerance, verify locally and prepare the patch release source PR.
+
+### Review
+
+The new SDK returned a minimum of 100 GLAMSTERDAMNED with and without tier 1 for the same 0.01 ETH SOS payment at Ethereum block 26,601,424. Previously it returned 99 in both cases. All 183 targeted payment, route and failure tests passed, as did core type checks and the ESM build. The changeset requests a core patch.
+
+All 4,033 core tests passed. The release dry run includes the generated 6.11.3 changelog and passes all public entry point and archive budgets with the repository’s pinned Node version. The core archive measures 25,434,877 bytes unpacked in both the source and release check. Only its unpacked ceiling changed.
