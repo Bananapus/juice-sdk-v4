@@ -1668,7 +1668,7 @@ describe("Relayr payment contract checks", () => {
         details: " ",
         cause: { details: "insufficient funds for gas * price + value" },
       }),
-      "The Relayr payment would fail: insufficient funds for gas * price + value",
+      "Insufficient funds for the network fee payment.",
     ],
     [
       "a viem error without the node's text",
@@ -1678,17 +1678,17 @@ describe("Relayr payment contract checks", () => {
           shortMessage: "HTTP request failed.",
         },
       ),
-      "The Relayr payment would fail: the node refused the call",
+      "Could not verify the network fee payment. No payment was sent. Try checking again.",
     ],
     [
       "an error from outside viem",
       new Error("socket hang up\nat the second line"),
-      "The Relayr payment would fail: socket hang up",
+      "Could not verify the network fee payment. No payment was sent. Try checking again.",
     ],
     [
       "a thrown string",
       "boom",
-      "The Relayr payment would fail: the node refused the call",
+      "Could not verify the network fee payment. No payment was sent. Try checking again.",
     ],
     [
       "a malformed reply viem could not decode",
@@ -1701,7 +1701,7 @@ describe("Relayr payment contract checks", () => {
           size: 2,
         }),
       }),
-      "Could not check the payment. Nothing was sent.",
+      "Could not verify the network fee payment. No payment was sent. Try checking again.",
     ],
   ])("explains a failing simulation from %s", async (_, failure, message) => {
     const error = await rejection(

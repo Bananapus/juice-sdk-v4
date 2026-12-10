@@ -1107,6 +1107,23 @@ describe("payRelayrReviewed", () => {
     expect(wallet.adapter.sendTransaction).not.toHaveBeenCalled();
   });
 
+  it("rechecks an unanswered payment simulation before opening the wallet", async () => {
+    const { deps, wallet, chain } = relayrSetup();
+    const original = chain.state.ethCall;
+    chain.state.ethCall = () => {
+      throw Object.assign(new Error("RPC request failed"), { code: -32000 });
+    };
+    reviewUi();
+    await expect(
+      payRelayrReviewed(quoteFor(), 10, { account: ACCOUNT }, deps),
+    ).rejects.toThrow("Could not verify the network fee payment");
+    expect(wallet.adapter.sendTransaction).not.toHaveBeenCalled();
+
+    chain.state.ethCall = original;
+    await payRelayrReviewed(quoteFor(), 10, { account: ACCOUNT }, deps);
+    expect(wallet.adapter.sendTransaction).toHaveBeenCalledTimes(1);
+  });
+
   it("frees the payment only when the wallet rejects with 4001", async () => {
     const { deps, wallet } = relayrSetup();
     reviewUi();

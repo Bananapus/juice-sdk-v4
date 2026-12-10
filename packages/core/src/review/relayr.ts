@@ -22,7 +22,7 @@ import {
   ReviewLineError,
   WalletNotInvokedError,
 } from "./lineError.js";
-import { simulateStateChangingTransaction } from "./simulation.js";
+import { isRevert, simulateStateChangingTransaction } from "./simulation.js";
 
 // Relayr runs a bundle of transactions on several chains for one prepaid
 // native payment on one of them. Everything its API returns is untrusted:
@@ -1229,7 +1229,7 @@ function nodeDetail(error: unknown): string {
 }
 
 const PAYMENT_CHECK_FAILED_LINE =
-  "Could not check the payment. Nothing was sent.";
+  "Could not verify the network fee payment. No payment was sent. Try checking again.";
 
 /** A viem error, or one it caused, from decoding a malformed reply. */
 function isDecodeError(error: unknown): boolean {
@@ -1270,12 +1270,19 @@ export async function simulateRelayrPayment(
       gas: RELAYR_PAYMENT_GAS,
     });
   } catch (cause) {
-    if (isDecodeError(cause))
-      throw withCause(new ReviewLineError(PAYMENT_CHECK_FAILED_LINE), cause);
-    throw errorWithCause(
-      `The Relayr payment would fail: ${nodeDetail(cause)}`,
-      cause,
-    );
+    if (!isDecodeError(cause)) {
+      const detail = nodeDetail(cause);
+      if (isRevert(cause))
+        throw errorWithCause(`The Relayr payment would fail: ${detail}`, cause);
+      if (/^insufficient funds\b/i.test(detail))
+        throw withCause(
+          new ReviewLineError(
+            "Insufficient funds for the network fee payment.",
+          ),
+          cause,
+        );
+    }
+    throw withCause(new ReviewLineError(PAYMENT_CHECK_FAILED_LINE), cause);
   }
   if (result !== "0x") {
     throw new Error("Relayr payment simulation returned an unexpected result.");

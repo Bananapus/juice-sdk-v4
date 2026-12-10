@@ -425,3 +425,35 @@ The diff changes eight files: private tooling pins, both workflow npm assertions
 - Root format:ratchet, deps:check, wallet:check, dead-code:check, pinned protocol parity and GraphQL generation checks passed. Focused combined regressions passed243 tests across9 files. Full local SDK suite was stopped for exclusive consumer test slots; exact-head cloud CI remains the complete release gate.
 - Measured combined artifact1,938,367 B packed /25,165,777 B unpacked /1,939 entries. Relative to PR307, Safe routing adds4,475 B packed and22,847 B unpacked with no new files or dependencies. Updated only core packed/unpacked limits to1,945,000 /25,190,000, retaining6,633 /24,223 B of headroom for generated release notes. Browser import and entry-count limits are unchanged.
 - Root type-check requires build-time pinned contract checkout paths, unlike the direct package compile. Set PROTOCOL_DEPLOYMENTS_DIR to deploy-all-main8ff50c2 and STICKY_DEPLOYMENTS_DIR to isolated sticky-sdk-safe-source fce29cc for local root gates.
+
+## Plan refinement
+
+- **Objective:** Keep the signing route behind the scenes when a user reviews a Juicebox transaction. Ask about intended outcomes only when they are still unclear.
+- **System fit:** The SDK builds the pre-sign prompt used by Juicebox Money and Revnet Money. Keep exact signatures, calls, chain IDs and verified-contract checks available to the reviewer. Juicescan owns a separate pre-sign prompt.
+- **Reuse and simplicity:** Refine the route-check and intent instructions in the existing prompt builder. Reuse the serialization tests and add a patch changeset for the consumer update.
+- **Evidence and unknowns:** The current fixed-length quiz elicited a question about direct, Relayr or Safe signing during a project launch. The payload can establish execution facts, while only the user can confirm a missing goal or preference.
+- **Verification:** Inspect representative prompts for a direct call, a signature with resulting calls, and a built review model. Verify their exact payload remains present and technical evidence gaps never become user routing questions.
+- **Resource budget:** Limit the code change to pre-sign review copy, its existing tests and release note. After the source merge, verify the generated version PR, merge it, verify the public npm tarball, then update and merge the consuming webclients.
+
+- [x] Revise the generated audit prompt and validate direct and authorization cases.
+
+### Review
+
+The 52 focused review, model, confirmation and contract-audit tests passed, together with core type-checking and changed-file formatting. The regression compares both exported prompt paths to their exact input payload. The release uses the normal Changesets workflow.
+
+## Plan refinement
+
+- **Objective:** Tell the user when a launch payment could not be checked and can be retried, while continuing to refuse unverified payments.
+- **System fit:** The SDK's funding preflight runs after destination signatures, before the funding wallet call. Each site's saved-launch flow owns rechecking those signatures and the fee quote.
+- **Reuse and simplicity:** Use the existing simulation revert classifier and preserve explicit insufficient-funds evidence. Keep unknown node errors in the non-enumerable cause.
+- **Evidence and unknowns:** The Center gateway returns a generic message for many RPC codes. Neither the observed generic message nor the signature deadline identifies the upstream failure.
+- **Verification:** Exercise Center's generic response, a connection failure, a contract revert and insufficient funds. Verify the funding wallet stays unopened and a later successful preflight allows payment.
+- **Resource budget:** Change the one shared simulator and its two current test suites. Include both fixes in the pending patch release.
+
+- [x] Correct simulation feedback and check the funding flow.
+
+### Review
+
+All 437 simulator and funding flow tests passed, including the real HTTP fixture. A generic RPC failure blocked the wallet, and a subsequent successful check opened it exactly once. Core type-checking passed.
+
+CI on the combined patch passed tests, types, builds and all browser import ceilings. The resulting package measured 1,982,196 B packed and 25,420,945 B unpacked with its original 1,971 files. The core archive baseline includes this measured growth and the upcoming patch notes, following the existing release convention.

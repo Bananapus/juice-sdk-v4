@@ -5,6 +5,7 @@ import {
   transactionReviewJson,
   type TransactionReviewRequest,
 } from "./transactionReview.js";
+import { buildReviewModel } from "./model.js";
 
 const TARGET = "0x1111111111111111111111111111111111111111" as Address;
 const RECIPIENT = "0x2222222222222222222222222222222222222222" as Address;
@@ -99,6 +100,25 @@ describe("review serialization", () => {
       signatures: [{ message: "hello" }],
       authorization: { nonce: "4" },
     });
+  });
+
+  it("assigns signing-route verification to the reviewer and asks only about unresolved intent", () => {
+    const direct = { calls: [request.calls[0]!] };
+    const authorization = buildReviewModel({
+      ...request,
+      kind: "authorization",
+      signatures: [{ kind: "message", chainId: 1, message: "example" }],
+    });
+    for (const input of [direct, authorization]) {
+      const prompt = buildTransactionReviewPrompt(input, display);
+      expect(prompt).toContain(
+        "rawJson" in input ? input.rawJson : transactionReviewJson(input),
+      );
+      expect(prompt).toContain("Never ask me to identify the signing route");
+      expect(prompt).toContain("intent I have already stated");
+      expect(prompt).toContain("If a material expectation is still unclear");
+      expect(prompt).toContain("NEEDS MORE INFO");
+    }
   });
 
   it("builds a v6-specific audit prompt containing every onchain target", () => {
