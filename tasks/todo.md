@@ -472,3 +472,20 @@ CI on the combined patch passed tests, types, builds and all browser import ceil
 ### Review
 
 All 60 fee-monitor and React review tests passed. Payment-only reviews start no advisory requests or block watcher and retain their own button. A mixed batch obtains advisory context for the payout and cash-out only.
+
+## Plan refinement
+
+- **Objective:** Identify price-based and explicitly configured V6 NFT voting units for all SDK clients, including explicit units equal to the original price.
+- **System fit:** The tier read gives effective voting units. JB721TierConfig fixes custom units at uint32 and the tier's AddTier event records the choice. Clients supply a receipt for ambiguous tiers and keep ownership of all network reads and presentation.
+- **Reuse and simplicity:** Extend the existing v6 NFT module and its public export. Decode the canonical generated AddTier ABI for the exact hook and tier only.
+- **Evidence and unknowns:** The hook store returns price when the custom bit is clear. Equal values within uint32 need event evidence. Missing, malformed, wrong-emitter or contradictory evidence must not claim a mode.
+- **Verification:** Cover both uint32 boundaries, inherited and explicit zero, explicit values coincident with price, invalid rows, and receipt filtering. Run the core tests, package type/build checks and source CI before merge.
+- **Resource budget:** Two pure helpers, no RPC calls, no new dependencies. Hand off the exported signatures early and let the pending version PR publish the patch.
+
+- [x] Implement the shared helpers and exercise the SDK NFT module.
+
+### Review
+
+The NFT suite passed all 49 tests, including the uint32 limit, ambiguous equality, explicit zero, conflicting input and unrelated receipt logs. The helper decoded `useVotingUnits=false` and returned price-based voting for Ethereum Juicebox SOS tier 1 from its public creation receipt.
+
+Core type checks and both module builds passed. The package dry run on top of #331 measured 1,987,470 bytes packed, 25,427,921 bytes unpacked, and 1,971 entries. The archive baseline includes patch notes.

@@ -1,4 +1,12 @@
-import { Address, Hex, PublicClient, zeroAddress } from "viem";
+import {
+  Address,
+  decodeEventLog,
+  Hex,
+  isAddressEqual,
+  maxUint32,
+  PublicClient,
+  zeroAddress,
+} from "viem";
 import { JBOmnichainDeployerContracts } from "../contracts.js";
 import {
   jb721TiersHookAbi,
@@ -18,6 +26,44 @@ import { getCurrentRuleset, type JBRulesetWithMetadata } from "./rulesets.js";
 export const TIER_UNLIMITED_SUPPLY = 999_999_999;
 
 export { DISCOUNT_DENOMINATOR, effectiveTierPrice } from "./tierPrice.js";
+
+/** V6 tiers expose effective units. Only the original AddTier config distinguishes equal uint32 values. */
+export function nftTierVotingUnitsMode(
+  { price, votingUnits }: Pick<Project721Tier, "price" | "votingUnits">,
+  useVotingUnits?: boolean,
+): "price" | "custom" | "unknown" {
+  if (price < 0n || votingUnits < 0n) return "unknown";
+  const canFollowPrice = votingUnits === price && useVotingUnits !== true;
+  const canBeCustom = votingUnits <= maxUint32 && useVotingUnits !== false;
+  if (canFollowPrice === canBeCustom) return "unknown";
+  return canFollowPrice ? "price" : "custom";
+}
+
+/** Read the immutable voting-mode flag from this hook's AddTier event in its creation receipt. */
+export function nftTierUseVotingUnitsFromReceipt(
+  logs: readonly { address: Address; data: Hex; topics: readonly Hex[] }[],
+  hook: Address,
+  tierId: number | bigint,
+): boolean | undefined {
+  const id = BigInt(tierId);
+  for (const log of logs) {
+    if (!isAddressEqual(log.address, hook)) continue;
+    try {
+      const event = decodeEventLog({
+        abi: jb721TiersHookAbi,
+        eventName: "AddTier",
+        data: log.data,
+        topics: [...log.topics] as [Hex, ...Hex[]],
+        strict: true,
+      });
+      if (event.eventName === "AddTier" && event.args.tierId === id)
+        return event.args.tier.flags.useVotingUnits;
+    } catch {
+      // Another event or an incomplete log provides no configuration evidence.
+    }
+  }
+  return undefined;
+}
 
 /**
  * The one JBOmnichainDeployer function the 721 hook lookup reads, so a page

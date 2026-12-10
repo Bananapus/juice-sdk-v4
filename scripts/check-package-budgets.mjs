@@ -396,8 +396,10 @@ const budgets = {
     // no new file: measured 1,981,769 B packed, 25,419,024 B unpacked, 1,971 entries.
     // Signing-route review and fee simulation diagnostics use existing modules.
     // CI measured 1,982,196 B packed and 25,420,945 B unpacked before release notes.
-    packed: 1_983_000,
-    unpacked: 25_422_000,
+    // V6 tier voting adds two helpers in the existing NFT module. The combined
+    // patches measure 1,987,470 B packed and 25,427,921 B unpacked before release notes.
+    packed: 1_989_000,
+    unpacked: 25_430_000,
     entries: 1_971,
   },
   "@bananapus/nana-sdk-react": {

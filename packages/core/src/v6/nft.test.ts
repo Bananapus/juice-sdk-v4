@@ -4,6 +4,12 @@ import {
   ContractFunctionRevertedError,
   ContractFunctionZeroDataError,
   HttpRequestError,
+  type Hex,
+  encodeAbiParameters,
+  encodeEventTopics,
+  getAbiItem,
+  maxUint32,
+  zeroHash,
   PublicClient,
   zeroAddress,
 } from "viem";
@@ -30,6 +36,8 @@ import {
   get721MetadataIdTarget,
   getProject721Shop,
   isSafeTierMediaUri,
+  nftTierUseVotingUnitsFromReceipt,
+  nftTierVotingUnitsMode,
   parseTierMetadataJson,
   pickTierMetadata,
   tierDisplayMetadata,
@@ -722,4 +730,84 @@ describe("editShopMetadataDetails", () => {
       editShopMetadataDetails(original, "a".repeat(SHOP_ITEM_NAME_MAX + 1), ""),
     ).toThrow("within 200");
   });
+});
+
+describe("NFT tier voting configuration", () => {
+  test.each([
+    [0n, 0n, undefined, "unknown"],
+    [maxUint32, maxUint32, undefined, "unknown"],
+    [maxUint32 + 1n, maxUint32 + 1n, undefined, "price"],
+    [1n, 0n, undefined, "custom"],
+    [1n, maxUint32, undefined, "custom"],
+    [1n, 1n, true, "custom"],
+    [1n, 1n, false, "price"],
+    [0n, 0n, true, "custom"],
+    [0n, 0n, false, "price"],
+    [1n, 2n, false, "unknown"],
+    [maxUint32 + 1n, maxUint32 + 1n, true, "unknown"],
+    [1n, maxUint32 + 1n, undefined, "unknown"],
+    [1n, -1n, undefined, "unknown"],
+  ] as const)(
+    "price %s, units %s, useVotingUnits %s: %s",
+    (price, votingUnits, flag, expected) => {
+      expect(nftTierVotingUnitsMode({ price, votingUnits }, flag)).toBe(
+        expected,
+      );
+    },
+  );
+
+  test.each([true, false])(
+    "reads useVotingUnits=%s only from the matching AddTier",
+    (useVotingUnits) => {
+      const event = getAbiItem({ abi: jb721TiersHookAbi, name: "AddTier" });
+      const config = {
+        price: 2n,
+        initialSupply: 100,
+        votingUnits: 2,
+        reserveFrequency: 0,
+        reserveBeneficiary: zeroAddress,
+        encodedIpfsUri: zeroHash,
+        category: 0,
+        discountPercent: 0,
+        splitPercent: 0,
+        splits: [],
+        flags: {
+          allowOwnerMint: false,
+          transfersPausable: false,
+          useVotingUnits,
+          useReserveBeneficiaryAsDefault: false,
+          cantBeRemoved: false,
+          cantIncreaseDiscountPercent: false,
+          cantBuyWithCredits: false,
+        },
+      };
+      const data = encodeAbiParameters(
+        [event.inputs[1], event.inputs[2]],
+        [config, hook],
+      );
+      const topics = encodeEventTopics({
+        abi: [event],
+        eventName: "AddTier",
+        args: { tierId: 1n },
+      });
+      const log = {
+        address: hook,
+        data,
+        topics: topics.filter(
+          (topic): topic is Hex => typeof topic === "string",
+        ),
+      };
+      const unrelated = [
+        { ...log, address: impl },
+        { ...log, data: "0x" as const },
+      ];
+      expect(
+        nftTierUseVotingUnitsFromReceipt(unrelated, hook, 1),
+      ).toBeUndefined();
+      expect(nftTierUseVotingUnitsFromReceipt([log], hook, 2n)).toBeUndefined();
+      expect(
+        nftTierUseVotingUnitsFromReceipt([...unrelated, log], hook, 1),
+      ).toBe(useVotingUnits);
+    },
+  );
 });
