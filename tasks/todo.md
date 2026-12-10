@@ -487,3 +487,5 @@ All 60 fee-monitor and React review tests passed. Payment-only reviews start no 
 ### Review
 
 The NFT suite passed all 49 tests, including the uint32 limit, ambiguous equality, explicit zero, conflicting input and unrelated receipt logs. The helper decoded `useVotingUnits=false` and returned price-based voting for Ethereum Juicebox SOS tier 1 from its public creation receipt.
+
+Core type checks and both module builds passed. The package dry run on top of #331 measured 1,987,470 bytes packed, 25,427,921 bytes unpacked, and 1,971 entries. The archive baseline includes patch notes.
