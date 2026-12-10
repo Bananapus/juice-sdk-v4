@@ -504,3 +504,5 @@ Core type checks and both module builds passed. The package dry run on top of #3
 ### Review
 
 The new SDK returned a minimum of 100 GLAMSTERDAMNED with and without tier 1 for the same 0.01 ETH SOS payment at Ethereum block 26,601,424. Previously it returned 99 in both cases. All 183 targeted payment, route and failure tests passed, as did core type checks and the ESM build. The changeset requests a core patch.
+
+All 4,033 core tests passed. The release dry run includes the generated 6.11.3 changelog and passes all public entry point and archive budgets with the repository’s pinned Node version. The core archive measures 25,434,877 bytes unpacked in both the source and release check. Only its unpacked ceiling changed.
