@@ -1,5 +1,11 @@
 # juice-sdk-core
 
+## 6.11.3
+
+### Patch Changes
+
+- 743b34f: Protect the full quoted project-token issuance for payments, including shop purchases. Apply the payer’s tolerance only to the swap portion of a confirmed buyback quote, and report the basis for the prepared minimum.
+
 ## 6.11.2
 
 ### Patch Changes
