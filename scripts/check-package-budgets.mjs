@@ -394,8 +394,10 @@ const budgets = {
     // measured 1,975,769 B packed, 25,415,992 B unpacked, 1,971 entries.
     // That reading moves to `review/model` (the 6.11.0 changelog entry is most of it),
     // no new file: measured 1,981,769 B packed, 25,419,024 B unpacked, 1,971 entries.
-    packed: 1_982_000,
-    unpacked: 25_420_000,
+    // Signing-route review and fee simulation diagnostics use existing modules.
+    // CI measured 1,982,196 B packed and 25,420,945 B unpacked before release notes.
+    packed: 1_983_000,
+    unpacked: 25_422_000,
     entries: 1_971,
   },
   "@bananapus/nana-sdk-react": {

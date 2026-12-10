@@ -455,3 +455,5 @@ The 52 focused review, model, confirmation and contract-audit tests passed, toge
 ### Review
 
 All 437 simulator and funding flow tests passed, including the real HTTP fixture. A generic RPC failure blocked the wallet, and a subsequent successful check opened it exactly once. Core type-checking passed.
+
+CI on the combined patch passed tests, types, builds and all browser import ceilings. The resulting package measured 1,982,196 B packed and 25,420,945 B unpacked with its original 1,971 files. The core archive baseline includes this measured growth and the upcoming patch notes, following the existing release convention.
