@@ -457,3 +457,18 @@ The 52 focused review, model, confirmation and contract-audit tests passed, toge
 All 437 simulator and funding flow tests passed, including the real HTTP fixture. A generic RPC failure blocked the wallet, and a subsequent successful check opened it exactly once. Core type-checking passed.
 
 CI on the combined patch passed tests, types, builds and all browser import ceilings. The resulting package measured 1,982,196 B packed and 25,420,945 B unpacked with its original 1,971 files. The core archive baseline includes this measured growth and the upcoming patch notes, following the existing release convention.
+
+## Plan refinement
+
+- **Objective:** A payment or shop purchase skips the optional protocol-fee token estimate and keeps the payment's own confirmation label.
+- **System fit:** The optional check is selected by isFeePayingCall before the SDK asks for clients or installs watchers. The transaction review and wallet submission are separate.
+- **Reuse and simplicity:** Remove pay from the advisory allowlist. Keep the remaining fee actions eligible, including when reviewed alongside a purchase.
+- **Evidence and unknowns:** A generic pay with an unavailable estimate raised an unrelated fee warning on the payment review. Juicebox Money and Revnet use the SDK review hook; Juicescan owns a separate eligibility rule.
+- **Verification:** Check that pay starts no advisory reads or subscription and mixed actions still check eligible calls. Run the fee tests, type-check and production artifact budgets.
+- **Resource budget:** Scope production changes to one eligibility rule, adapt its existing test fixtures to a payout, and add a patch changeset. Use the normal SDK release sequence.
+
+- [x] Exclude payments from the fee advisory and verify payment-only and mixed reviews.
+
+### Review
+
+All 60 fee-monitor and React review tests passed. Payment-only reviews start no advisory requests or block watcher and retain their own button. A mixed batch obtains advisory context for the payout and cash-out only.
