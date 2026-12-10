@@ -1,3 +1,4 @@
+import { tiered721HookOfAbi } from "./omnichainHookReads.js";
 import {
   Address,
   decodeEventLog,
@@ -64,30 +65,6 @@ export function nftTierUseVotingUnitsFromReceipt(
   }
   return undefined;
 }
-
-/**
- * The one JBOmnichainDeployer function the 721 hook lookup reads, so a page
- * that resolves a hook does not load the deployer's whole ABI.
- */
-const tiered721HookOfAbi = [
-  {
-    type: "function",
-    inputs: [
-      { name: "projectId", internalType: "uint256", type: "uint256" },
-      { name: "rulesetId", internalType: "uint256", type: "uint256" },
-    ],
-    name: "tiered721HookOf",
-    outputs: [
-      {
-        name: "hook",
-        internalType: "contract IJB721TiersHook",
-        type: "address",
-      },
-      { name: "useDataHookForCashOut", internalType: "bool", type: "bool" },
-    ],
-    stateMutability: "view",
-  },
-] as const;
 
 /** The 721 tiers hook's ruleset-metadata bit which pauses eligible transfers. */
 export const JB721_RULESET_METADATA_PAUSE_TRANSFERS = 1 << 0;
