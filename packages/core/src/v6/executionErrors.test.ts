@@ -95,7 +95,7 @@ describe("decodePayFailure", () => {
       // The message suggests lowering the minimum only when that is the fix,
       // and never a slippage setting the router may not read.
       expect(failure!.message.includes("lower your minimum")).toBe(
-        !!adjustable,
+        !!adjustable && reason !== "TERMINAL_UNDER_MIN",
       );
       expect(failure!.message).not.toMatch(/slippage/i);
     },

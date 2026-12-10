@@ -159,7 +159,7 @@ const KNOWN_REVERTS: readonly KnownRevert[] = /* @__PURE__ */ (() => [
     shortfall: [0, 1],
     adjustable: "minimum",
     message:
-      "This payment would get fewer tokens than your minimum, so lower your minimum or try again.",
+      "This payment would return fewer tokens than your reviewed minimum.",
     zeroMessage: NO_TOKENS_MESSAGE,
   },
   {
@@ -459,12 +459,11 @@ export function decodePayFailure(error: unknown): PayFailure | null {
 export const PAY_MAX_SLIPPAGE_BPS = 4_950n;
 
 /**
- * A candidate slippage tolerance, in basis points, for retrying a payment
+ * A candidate slippage tolerance for retrying a prepared buyback payment
  * that `prepareUserPay` prepared with `currentBps` and that fell short of its
  * minimum: the current tolerance plus the shortfall, rounded up to a half
  * percent and capped at {@link PAY_MAX_SLIPPAGE_BPS}. Below the cap, a
- * terminal minimum that is one slippage floor of a quote (the fallback
- * minimum) would have been floored at or below what settled. A terminal
+ * terminal minimum that is one slippage floor of a buyback quote would have been floored at or below what settled. A terminal
  * minimum that adds issuance to a floored quote, and any candidate at the
  * cap, may still fall short. Null unless the failure is `adjustable` by the
  * minimum with a nonzero shortfall, or when the cap leaves nothing looser.
