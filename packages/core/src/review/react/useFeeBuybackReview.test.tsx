@@ -6,12 +6,12 @@ import type { FeeReviewCall, FeeReviewContext } from "../../v6/feeBuyback.js";
 import { useFeeBuybackReview } from "./useFeeBuybackReview.js";
 
 const user = "0x3333333333333333333333333333333333333333";
-const pay: FeeReviewCall = {
+const payout: FeeReviewCall = {
   chainId: 1,
   from: user,
   to: user,
   data: "0x",
-  functionName: "pay",
+  functionName: "sendPayoutsOf",
 };
 
 beforeAll(() => {
@@ -49,7 +49,7 @@ function harness() {
 describe("useFeeBuybackReview", () => {
   test("checks the calls, starts over when they change and stops on unmount", async () => {
     const { seen, render, client, unwatch } = harness();
-    const first = [pay];
+    const first = [payout];
     await render(first);
     expect(seen.current).toMatchObject({
       enabled: true,
@@ -63,7 +63,7 @@ describe("useFeeBuybackReview", () => {
     expect(await act(() => seen.current!.confirm())).toBe(true);
     await render(first);
     expect(client.watchBlockNumber).toHaveBeenCalledTimes(1);
-    await render([{ ...pay }]);
+    await render([{ ...payout }]);
     expect(unwatch).toHaveBeenCalledTimes(1);
     expect(seen.current!.waiting).toBe(false);
     const last = seen.current!;
@@ -77,12 +77,12 @@ describe("useFeeBuybackReview", () => {
 
   test("an earlier render's actions answer for its own calls only", async () => {
     const { seen, render } = harness();
-    await render([{ ...pay, functionName: "launch" }]);
+    await render([{ ...payout, functionName: "pay" }]);
     const noFee = seen.current!;
-    await render([pay]);
+    await render([payout]);
     expect(await act(() => noFee.confirm())).toBe(false);
     const first = seen.current!;
-    await render([{ ...pay }]);
+    await render([{ ...payout }]);
     expect(await act(() => first.confirm())).toBe(false);
     expect(await act(() => seen.current!.confirm())).toBe(true);
   });
@@ -105,9 +105,9 @@ describe("useFeeBuybackReview", () => {
     }
     root = createRoot(document.createElement("div"));
     await act(async () =>
-      root!.render(<Probe calls={[{ ...pay, functionName: "launch" }]} />),
+      root!.render(<Probe calls={[{ ...payout, functionName: "pay" }]} />),
     );
-    await act(async () => root!.render(<Probe calls={[pay]} />));
+    await act(async () => root!.render(<Probe calls={[payout]} />));
     expect(answers).toEqual([false, false]);
   });
 
@@ -127,8 +127,8 @@ describe("useFeeBuybackReview", () => {
       return null;
     }
     root = createRoot(document.createElement("div"));
-    await act(async () => root!.render(<Probe calls={[pay]} />));
-    await act(async () => root!.render(<Probe calls={[{ ...pay }]} />));
+    await act(async () => root!.render(<Probe calls={[payout]} />));
+    await act(async () => root!.render(<Probe calls={[{ ...payout }]} />));
     expect(firstRender).toEqual([
       { status: "checking", settled: false },
       { status: "checking", settled: false },
@@ -137,7 +137,7 @@ describe("useFeeBuybackReview", () => {
 
   test("approves at once when nothing pays a fee, until the dialog closes", async () => {
     const { seen, render } = harness();
-    await render([{ ...pay, functionName: "launch" }]);
+    await render([{ ...payout, functionName: "pay" }]);
     expect(seen.current).toMatchObject({ enabled: false, status: "none" });
     expect(await act(() => seen.current!.confirm())).toBe(true);
     const closing = seen.current!.confirm();

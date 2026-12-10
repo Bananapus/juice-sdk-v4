@@ -643,11 +643,16 @@ describe("fee review helpers", () => {
       "useAllowanceOf",
       "sendPayoutsOf",
       "processHeldFeesOf",
-      "pay",
     ]) {
       expect(isFeePayingCall({ functionName })).toBe(true);
     }
-    for (const functionName of ["transfer", "payX", "xpay", "addToBalanceOf"]) {
+    for (const functionName of [
+      "pay",
+      "transfer",
+      "payX",
+      "xpay",
+      "addToBalanceOf",
+    ]) {
       expect(isFeePayingCall({ functionName })).toBe(false);
     }
     expect(isFeePayingCall({})).toBe(false);
@@ -806,12 +811,12 @@ describe("fee review helpers", () => {
 });
 
 describe("createFeeBuybackReview", () => {
-  const pay: FeeReviewCall = {
+  const payout: FeeReviewCall = {
     chainId: 1,
     from: user as Address,
     to: terminal as Address,
     data: "0x",
-    functionName: "pay",
+    functionName: "sendPayoutsOf",
   };
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
   function chain(swaps = true) {
@@ -837,11 +842,11 @@ describe("createFeeBuybackReview", () => {
     };
   }
 
-  it("does nothing for calls that pay no fee", async () => {
+  it("skips the advisory check for payments and shop purchases", async () => {
     const { context, client } = chain();
     const changed = vi.fn();
     const review = createFeeBuybackReview(
-      [{ ...pay, functionName: "launch" }],
+      [{ ...payout, functionName: "pay" }],
       context,
       changed,
     );
@@ -856,17 +861,27 @@ describe("createFeeBuybackReview", () => {
     review.stop();
     expect(await review.confirm()).toBe(false);
     expect(client.watchBlockNumber).not.toHaveBeenCalled();
+    expect(client.request).not.toHaveBeenCalled();
     expect(changed).not.toHaveBeenCalled();
   });
 
   it("checks, settles, rechecks per block and confirms what the person saw", async () => {
     const { context, client, watchers, unwatch } = chain();
     const seen: FeeReviewState[] = [];
+    const contexts = vi.fn(context);
     const review = createFeeBuybackReview(
-      [pay, { ...pay, functionName: "cashOutTokensOf" }],
-      context,
+      [
+        { ...payout, functionName: "pay", chainId: 8453 },
+        payout,
+        { ...payout, functionName: "cashOutTokensOf" },
+      ],
+      contexts,
       (s) => seen.push(s),
     );
+    expect(contexts.mock.calls).toEqual([
+      [1, user],
+      [1, user],
+    ]);
     expect(review.getState()).toMatchObject({
       enabled: true,
       status: "checking",
@@ -917,7 +932,7 @@ describe("createFeeBuybackReview", () => {
       method === "eth_blockNumber" ? "0x1" : simulation(swaps),
     );
     const review = createFeeBuybackReview(
-      [pay],
+      [payout],
       () => ({ client, options: opts }),
       vi.fn(),
     );
@@ -936,7 +951,7 @@ describe("createFeeBuybackReview", () => {
     const a = chain(false);
     const b = chain();
     const review = createFeeBuybackReview(
-      [pay, { ...pay, chainId: 2 }],
+      [payout, { ...payout, chainId: 2 }],
       (chainId) => (chainId === 1 ? a : b).context(),
       vi.fn(),
     );
@@ -951,7 +966,7 @@ describe("createFeeBuybackReview", () => {
 
   it("refuses a confirmation when a fee the person never saw appears unsettled", async () => {
     const { client, context } = chain(false);
-    const review = createFeeBuybackReview([pay], context, vi.fn());
+    const review = createFeeBuybackReview([payout], context, vi.fn());
     await flush();
     const seen = review.getState().result;
     expect(seen.status).toBe("fallback");
@@ -975,7 +990,7 @@ describe("createFeeBuybackReview", () => {
     const b = chain();
     b.client.request.mockImplementation(() => new Promise<never>(() => {}));
     const review = createFeeBuybackReview(
-      [pay, { ...pay, chainId: 2 }],
+      [payout, { ...payout, chainId: 2 }],
       (chainId) => (chainId === 1 ? a : b).context(),
       vi.fn(),
     );
@@ -991,7 +1006,7 @@ describe("createFeeBuybackReview", () => {
 
   it("answers false for a confirmation its review stopped during", async () => {
     const { context } = chain();
-    const review = createFeeBuybackReview([pay], context, vi.fn());
+    const review = createFeeBuybackReview([payout], context, vi.fn());
     await flush();
     const confirming = review.confirm();
     review.stop();
@@ -1010,7 +1025,7 @@ describe("createFeeBuybackReview", () => {
     vi.stubGlobal("document", page);
     try {
       const { context, client, unwatch } = chain();
-      const review = createFeeBuybackReview([pay], context, () => {});
+      const review = createFeeBuybackReview([payout], context, () => {});
       await flush();
       expect(client.watchBlockNumber).not.toHaveBeenCalled();
       const before = client.request.mock.calls.length;
@@ -1032,7 +1047,7 @@ describe("createFeeBuybackReview", () => {
   it("reads an unsupported chain or a call without a sender as unknown and watches nothing", async () => {
     const { client } = chain();
     const review = createFeeBuybackReview(
-      [pay, { ...pay, chainId: 2, from: undefined }],
+      [payout, { ...payout, chainId: 2, from: undefined }],
       (chainId) => {
         if (chainId === 1) throw new Error("Unsupported chain");
         return { client, options: opts };

@@ -460,6 +460,21 @@ CI on the combined patch passed tests, types, builds and all browser import ceil
 
 ## Plan refinement
 
+- **Objective:** A payment or shop purchase skips the optional protocol-fee token estimate and keeps the payment's own confirmation label.
+- **System fit:** The optional check is selected by isFeePayingCall before the SDK asks for clients or installs watchers. The transaction review and wallet submission are separate.
+- **Reuse and simplicity:** Remove pay from the advisory allowlist. Keep the remaining fee actions eligible, including when reviewed alongside a purchase.
+- **Evidence and unknowns:** A generic pay with an unavailable estimate raised an unrelated fee warning on the payment review. Juicebox Money and Revnet use the SDK review hook; Juicescan owns a separate eligibility rule.
+- **Verification:** Check that pay starts no advisory reads or subscription and mixed actions still check eligible calls. Run the fee tests, type-check and production artifact budgets.
+- **Resource budget:** Scope production changes to one eligibility rule, adapt its existing test fixtures to a payout, and add a patch changeset. Use the normal SDK release sequence.
+
+- [x] Exclude payments from the fee advisory and verify payment-only and mixed reviews.
+
+### Review
+
+All 60 fee-monitor and React review tests passed. Payment-only reviews start no advisory requests or block watcher and retain their own button. A mixed batch obtains advisory context for the payout and cash-out only.
+
+## Plan refinement
+
 - **Objective:** Identify price-based and explicitly configured V6 NFT voting units for all SDK clients, including explicit units equal to the original price.
 - **System fit:** The tier read gives effective voting units. JB721TierConfig fixes custom units at uint32 and the tier's AddTier event records the choice. Clients supply a receipt for ambiguous tiers and keep ownership of all network reads and presentation.
 - **Reuse and simplicity:** Extend the existing v6 NFT module and its public export. Decode the canonical generated AddTier ABI for the exact hook and tier only.
