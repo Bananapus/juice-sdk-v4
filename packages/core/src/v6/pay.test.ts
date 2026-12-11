@@ -499,6 +499,22 @@ describe("buildUserPayMetadata", () => {
       }),
     ).toEqual(buildUserPayMetadata({ chainId: 8453 }));
   });
+
+  test("leaves the quote out when the hook is null", () => {
+    expect(buildUserPayMetadata({ chainId: 8453, hook: null })).toBe("0x");
+    const target = "0x4444444444444444444444444444444444444444" as const;
+    const metadata = buildUserPayMetadata({
+      chainId: 8453,
+      hook: null,
+      tiers: { metadataIdTarget: target, tierIdsToMint: [1n] },
+    });
+    expect(metadata.includes(hookMetadataId(registry, "pay").slice(2))).toBe(
+      false,
+    );
+    expect(metadata.includes(hookMetadataId(target, "pay").slice(2))).toBe(
+      true,
+    );
+  });
 });
 
 // The minimum in the quote entry buildUserPayMetadata puts first.
@@ -819,6 +835,59 @@ describe("prepareUserPay", () => {
       expect(calls.some((call) => call.data)).toBe(false);
     },
   );
+
+  test("sends no buyback quote to a multi-terminal payment no buyback hook reads", async () => {
+    const multiTerminal = v6Address("JBMultiTerminal", 8453);
+    const registryId = hookMetadataId(registry, "pay").slice(2);
+    const { client, calls } = mockClient({ terminalCounts: [500n, 0n] });
+    const prepared = await prepareUserPay(client, {
+      ...args,
+      terminal: multiTerminal,
+    });
+    expect(prepared).toMatchObject({
+      metadata: "0x",
+      minReturnedTokens: 500n,
+      minimumBasis: "issuance",
+    });
+    // The preview still asked with the quote, so a hook that reads it would have answered.
+    const preview = calls.find((c) => c.functionName === "previewPayFor")!;
+    expect(((preview.args as unknown[])[4] as Hex).includes(registryId)).toBe(
+      true,
+    );
+
+    // NFTs keep their entry; only the quote goes.
+    const tiers = { metadataIdTarget: destination, tierIdsToMint: [1n] };
+    const withTier = mockClient({
+      terminalCounts: [500n, 0n],
+      spec: "0x",
+      specHook: destination,
+    });
+    const bought = await prepareUserPay(withTier.client, {
+      ...args,
+      terminal: multiTerminal,
+      tiers,
+    });
+    expect(bought.metadata).toBe(
+      buildUserPayMetadata({ chainId: 8453, tiers, hook: null }),
+    );
+
+    // A buyback spec on the multi-terminal keeps the quote.
+    const swapping = await prepareUserPay(
+      mockClient({ spec: swapSpec(), noop: true }).client,
+      {
+        ...args,
+        terminal: multiTerminal,
+      },
+    );
+    expect(swapping.metadata.includes(registryId)).toBe(true);
+
+    // A router may preview without the destination's specs, so its payment keeps the quote.
+    const routed = await prepareUserPay(
+      mockClient({ terminalCounts: [500n, 0n] }).client,
+      args,
+    );
+    expect(routed.metadata).toBe(buildUserPayMetadata({ chainId: 8453 }));
+  });
 
   test("protects zero issuance without applying a market tolerance", async () => {
     const { client } = mockClient({ terminalCounts: [0n, 25n] });

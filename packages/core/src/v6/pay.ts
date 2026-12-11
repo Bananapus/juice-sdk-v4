@@ -1174,7 +1174,21 @@ export async function prepareUserPay(
       };
     });
   }
-  if (!buyback || buyback.amountToSwapWith === 0n) return fallback;
+  // No buyback spec on a direct terminal: no hook reads the quote (a hook
+  // with no pool for this token ignores a zero one), so leave it out of
+  // the payment the payer reviews. The preview is the same either way.
+  if (!buyback) {
+    return {
+      ...fallback,
+      metadata: buildUserPayMetadata({
+        chainId,
+        tiers,
+        skipSplits,
+        hook: null,
+      }),
+    };
+  }
+  if (buyback.amountToSwapWith === 0n) return fallback;
 
   return withRetry(async (watched) => {
     const pool = await buybackPoolOf(watched, {
@@ -1409,7 +1423,8 @@ export interface UserPayTiers {
  * `(0, minimumSwapAmountOut, skipSplits)`, plus the 721 tiers when the
  * payment buys NFTs. Prefer {@link prepareUserPay}, which picks the minimum
  * and the hook. `hook` keys the quote to a buyback hook the ruleset calls
- * directly instead of to the registry.
+ * directly instead of to the registry; `null` leaves the quote out, for a
+ * payment no buyback hook reads.
  *
  * The registry rekeys its quote to the project's resolved hook. On buyback 1.4
  * the hook buys from the pool only when that gives the payer more than their
@@ -1431,15 +1446,19 @@ export function buildUserPayMetadata({
   tiers?: UserPayTiers;
   minimumSwapAmountOut?: bigint;
   skipSplits?: boolean;
-  hook?: Address;
+  hook?: Address | null;
 }): Hex {
-  const ids = [hookMetadataId(hook, "pay")];
-  const data: Hex[] = [
-    encodeAbiParameters(
-      [{ type: "uint256" }, { type: "uint256" }, { type: "bool" }],
-      [0n, minimumSwapAmountOut, skipSplits],
-    ),
-  ];
+  const ids: string[] = [];
+  const data: Hex[] = [];
+  if (hook) {
+    ids.push(hookMetadataId(hook, "pay"));
+    data.push(
+      encodeAbiParameters(
+        [{ type: "uint256" }, { type: "uint256" }, { type: "bool" }],
+        [0n, minimumSwapAmountOut, skipSplits],
+      ),
+    );
+  }
   if (tiers && tiers.tierIdsToMint.length > 0) {
     ids.push(hookMetadataId(tiers.metadataIdTarget, "pay"));
     data.push(
