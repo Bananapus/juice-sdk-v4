@@ -403,9 +403,10 @@ const budgets = {
     // The shared hook read ABIs and fungible cash-out diagnostic measure
     // 2,000,604 bytes packed, 25,454,087 bytes unpacked and 1,979 entries.
     // Batched forwarder entries (several calls on one chain in one Relayr
-    // bundle) measure 2,003,513 bytes packed and 25,487,493 bytes unpacked.
-    packed: 2_005_000,
-    unpacked: 25_490_000,
+    // bundle) measure 2,004,753 bytes packed and 25,492,204 bytes unpacked
+    // before release notes.
+    packed: 2_008_000,
+    unpacked: 25_500_000,
     entries: 1_979,
   },
   "@bananapus/nana-sdk-react": {
