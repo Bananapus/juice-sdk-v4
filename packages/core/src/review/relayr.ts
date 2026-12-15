@@ -1381,7 +1381,8 @@ export function relayrForwardRequest(
  * The entry that runs `requests` (one signer's, on `chainId`, in order)
  * through the chain's canonical forwarder: an `execute` for one, and for
  * several one `executeBatch` that refunds no one, so a request that is not
- * valid reverts them all. The entry's value is the requests' total.
+ * valid reverts them all. Only a lone request carries value: several that
+ * do throw {@link RELAYR_BATCH_VALUE_LINE}.
  */
 export function relayrForwardEntry(
   chainId: number,
@@ -1390,6 +1391,11 @@ export function relayrForwardEntry(
   const forwarder = relayrForwarder(chainId);
   if (!forwarder || !requests.length) {
     throw new Error(`No forwarded request to run on chain ${chainId}.`);
+  }
+  // The forwarder sends the value of a batch's failed call to its refund
+  // receiver, here the zero address: a batch never carries value.
+  if (requests.length > 1 && requests.some((request) => request.value > 0n)) {
+    throw new Error(RELAYR_BATCH_VALUE_LINE);
   }
   const args = requests.map(
     ({ from, to, value, gas, deadline, data, signature }) => ({
@@ -1417,11 +1423,13 @@ export function relayrForwardEntry(
             functionName: "executeBatch",
             args: [args, zeroAddress],
           }),
-    value: args
-      .reduce((total, request) => total + request.value, 0n)
-      .toString(),
+    value: args[0].value.toString(),
   };
 }
+
+/** The line for calls that send the chain's native token and so cannot share one chain's entry. */
+export const RELAYR_BATCH_VALUE_LINE =
+  "Calls that send the network's native token run one per chain in a bundle.";
 
 /**
  * The ERC-2771 requests an entry carries, in the order they run: the one of an

@@ -40,6 +40,7 @@ import {
   quoteExpired,
   readRelayrBundle,
   RELAYR_API,
+  RELAYR_BATCH_VALUE_LINE,
   RELAYR_PAYMENT_ADDRESS,
   RELAYR_PAYMENT_GAS,
   RELAYR_PAYMENT_SELECTOR,
@@ -262,6 +263,16 @@ async function forwardRequests(
   }
   if (read.some((call) => typeof call.gas !== "bigint" || call.gas <= 0n)) {
     throw new Error("Each relayed call needs a positive gas limit.");
+  }
+  // Nothing is signed for a batch the forwarder could not run safely.
+  if (
+    read.some(
+      (call) =>
+        call.value > 0n &&
+        chainIds.indexOf(call.chainId) !== chainIds.lastIndexOf(call.chainId),
+    )
+  ) {
+    throw new Error(RELAYR_BATCH_VALUE_LINE);
   }
   const deadline = relayrForwarderDeadline();
   // One read per chain: its calls sign at that nonce, then the ones after it.

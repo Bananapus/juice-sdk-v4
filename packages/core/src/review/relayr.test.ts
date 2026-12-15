@@ -42,6 +42,7 @@ import {
   RELAYR_API,
   RELAYR_BATCH_CALL_FAILS_LINE,
   RELAYR_BATCH_UNCHECKED_LINE,
+  RELAYR_BATCH_VALUE_LINE,
   RELAYR_FORWARDER_DEADLINE_SECONDS,
   RELAYR_NATIVE_TOKEN,
   RELAYR_REQUEST_RUN_MARGIN_SECONDS,
@@ -1822,13 +1823,21 @@ describe("Relayr forward requests", () => {
   });
 
   const requestsOf = (...data: Hex[]) =>
-    data.map((item) => relayrForwardRequest(forwarded(1, { data: item }))!);
+    data.map(
+      (item) => relayrForwardRequest(forwarded(1, { data: item, value: 0n }))!,
+    );
 
   it("runs one signer's requests on a chain as one entry, in order", () => {
     const requests = requestsOf("0x1234", "0x5678");
-    expect(relayrForwardEntry(1, [requests[0]])).toEqual(forwarded());
+    expect(relayrForwardEntry(1, [requests[0]])).toEqual(
+      forwarded(1, { value: 0n }),
+    );
     const entry = relayrForwardEntry(1, requests);
-    expect(entry).toMatchObject({ chain: 1, target: FORWARDER, value: "10" });
+    expect(entry).toMatchObject({ chain: 1, target: FORWARDER, value: "0" });
+    // A failed call's value would go to the zero refund receiver: no batch carries any.
+    expect(() =>
+      relayrForwardEntry(1, [requests[0], { ...requests[1], value: 1n }]),
+    ).toThrow(RELAYR_BATCH_VALUE_LINE);
     expect(relayrForwardRequests(entry)).toEqual(requests);
     // One request is asked for by the reader of one.
     expect(relayrForwardRequest(entry)).toBeNull();
@@ -1880,7 +1889,7 @@ describe("Relayr forward requests", () => {
         chainId: 1,
         to: FORWARDER,
         input: entry.data,
-        value: 10n,
+        value: 0n,
       });
       return {
         ...fixture,

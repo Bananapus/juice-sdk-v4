@@ -32,6 +32,7 @@ import {
   RELAYR_PAYMENT_SELECTOR,
   RelayrPaymentNotSentError,
   relayrForwardRequest,
+  RELAYR_BATCH_VALUE_LINE,
   relayrForwardRequests,
   relayrPaymentAttemptOutcome,
   type RelayrEntry,
@@ -1398,6 +1399,19 @@ describe("signReviewedForwardRequests", () => {
       [1, 4n],
       [10, 5n],
     ]);
+  });
+
+  it("signs nothing for same-chain calls when one sends value", async () => {
+    const { deps, signTypedData } = relayrSetup();
+    reviewUi();
+    await expect(
+      signReviewedForwardRequests(
+        [CALL, { ...CALL, data: "0xabcdef02", value: 1n }],
+        { account: ACCOUNT },
+        deps,
+      ),
+    ).rejects.toThrow(RELAYR_BATCH_VALUE_LINE);
+    expect(signTypedData).not.toHaveBeenCalled();
   });
 
   it("refuses a destination that does not trust the forwarder", async () => {
