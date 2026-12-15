@@ -41,6 +41,7 @@ import {
   readRelayrBundle,
   RELAYR_API,
   RELAYR_BATCH_CALL_FAILS_LINE,
+  RELAYR_BATCH_UNCHECKED_LINE,
   RELAYR_FORWARDER_DEADLINE_SECONDS,
   RELAYR_NATIVE_TOKEN,
   RELAYR_REQUEST_RUN_MARGIN_SECONDS,
@@ -1915,7 +1916,7 @@ describe("Relayr forward requests", () => {
     }
   });
 
-  it("simulates a batch from its logs where the node can, and as one call where it can't", async () => {
+  it("simulates a batch from its logs, and refuses one the node cannot report", async () => {
     const requests = requestsOf("0x1234", "0x5678");
     const entry = relayrForwardEntry(1, requests);
     const log = (success: boolean) => ({
@@ -1955,21 +1956,20 @@ describe("Relayr forward requests", () => {
     const passed = ran(true, true);
     await expect(passed.run).resolves.toBeUndefined();
     expect(passed.request).toHaveBeenCalledTimes(1);
-    const failed = ran(true, false);
-    await expect(failed.run).rejects.toThrow(RELAYR_BATCH_CALL_FAILS_LINE);
-    expect(failed.request).not.toHaveBeenCalled();
-    // Without eth_simulateV1 the batch still has to run as one call.
+    await expect(ran(true, false).run).rejects.toThrow(
+      RELAYR_BATCH_CALL_FAILS_LINE,
+    );
+    // Without eth_simulateV1 no call in the batch is proven, so it is refused.
     const plain = client(async () => {
       throw new Error("the method eth_simulateV1 does not exist");
     });
-    await expect(plain.run).resolves.toBeUndefined();
-    expect(plain.request).toHaveBeenCalledTimes(1);
-    // A batch the node says fails is left to the one call, which reverts.
-    const reverts = client(async () => ({ results: [{ status: "failure" }] }));
-    await expect(reverts.run).resolves.toBeUndefined();
-    // A node that reports no logs proves no call ran.
-    const silent = client(async () => ({ results: [{ status: "success" }] }));
-    await expect(silent.run).rejects.toThrow(RELAYR_BATCH_CALL_FAILS_LINE);
+    await expect(plain.run).rejects.toThrow(RELAYR_BATCH_UNCHECKED_LINE);
+    // A batch the node says fails, or reports no logs for, proves no call ran.
+    for (const result of [{ status: "failure" }, { status: "success" }]) {
+      await expect(
+        client(async () => ({ results: [result] })).run,
+      ).rejects.toThrow(RELAYR_BATCH_CALL_FAILS_LINE);
+    }
     // One request is simulated as its one call, which reverts when it fails.
     const never = vi.fn();
     const single = client(never, forwarded());

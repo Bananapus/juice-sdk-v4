@@ -1474,6 +1474,10 @@ export function relayrForwardRequests(
 export const RELAYR_BATCH_CALL_FAILS_LINE =
   "One of the relayed calls would fail onchain. Review the action again.";
 
+/** The line for a batch whose calls this network's node cannot check one by one. */
+export const RELAYR_BATCH_UNCHECKED_LINE =
+  "These calls cannot be checked together on this network right now. Try again in a moment.";
+
 /**
  * Whether `logs` (a receipt's, or a simulation's) show every one of
  * `requests` running successfully through `forwarder`: a batch does not
@@ -1500,8 +1504,9 @@ function batchRan(
  * Simulate a forwarder entry as it would run now, sent by `from` with `gas`
  * (and `balance` in place of `from`'s own, for an entry that carries value).
  * Throws when it reverts: a request that is not valid, or the call of a lone
- * `execute` failing. A batch's calls are read from the simulation's logs, and
- * a failing one throws {@link RELAYR_BATCH_CALL_FAILS_LINE}.
+ * `execute` failing. A batch's calls are read from the simulation's logs: a
+ * failing one throws {@link RELAYR_BATCH_CALL_FAILS_LINE}, and a node that
+ * cannot simulate them throws {@link RELAYR_BATCH_UNCHECKED_LINE}.
  */
 export async function simulateRelayrForwardEntry(
   client: Pick<PublicClient, "request" | "simulateCalls">,
@@ -1515,25 +1520,7 @@ export async function simulateRelayrForwardEntry(
   const read = readEntry(entry);
   const requests = read && relayrForwardRequests(read);
   if (!read || !requests) throw new Error("Invalid relay authorization.");
-  if (requests.length > 1) {
-    let logs: Parameters<typeof batchRan>[0] | undefined;
-    try {
-      const { results } = await client.simulateCalls({
-        account: from,
-        calls: [{ to: read.target, data: read.data, value: read.value }],
-        ...(balance === undefined
-          ? {}
-          : { stateOverrides: [{ address: from, balance }] }),
-      });
-      if (results[0].status === "success") logs = results[0].logs ?? [];
-    } catch {
-      // ponytail: a node without eth_simulateV1 proves only that the batch
-      // runs (below), not each call in it; the destination proof still does.
-    }
-    if (logs && !batchRan(logs, read.target, requests)) {
-      throw new Error(RELAYR_BATCH_CALL_FAILS_LINE);
-    }
-  }
+  // A request that is not valid, or a lone call that fails, reverts here.
   await simulateStateChangingTransaction(client, {
     from,
     to: read.target,
@@ -1542,6 +1529,25 @@ export async function simulateRelayrForwardEntry(
     gas,
     ...(balance === undefined ? {} : { balance }),
   });
+  if (requests.length < 2) return;
+  // A batch runs through a failing call without reverting, so only its logs
+  // prove each call. A node that cannot report them proves nothing.
+  let logs: Parameters<typeof batchRan>[0];
+  try {
+    const { results } = await client.simulateCalls({
+      account: from,
+      calls: [{ to: read.target, data: read.data, value: read.value }],
+      ...(balance === undefined
+        ? {}
+        : { stateOverrides: [{ address: from, balance }] }),
+    });
+    logs = (results[0].status === "success" && results[0].logs) || [];
+  } catch {
+    throw new Error(RELAYR_BATCH_UNCHECKED_LINE);
+  }
+  if (!batchRan(logs, read.target, requests)) {
+    throw new Error(RELAYR_BATCH_CALL_FAILS_LINE);
+  }
 }
 
 type ExpectedTransaction = {
