@@ -1470,6 +1470,80 @@ export function relayrForwardRequests(
   }
 }
 
+/** The line for a batch whose forwarder call runs while one of its requests' calls fails. */
+export const RELAYR_BATCH_CALL_FAILS_LINE =
+  "One of the relayed calls would fail onchain. Review the action again.";
+
+/**
+ * Whether `logs` (a receipt's, or a simulation's) show every one of
+ * `requests` running successfully through `forwarder`: a batch does not
+ * revert when one of its calls fails.
+ */
+function batchRan(
+  logs: Parameters<typeof parseEventLogs>[0]["logs"],
+  forwarder: Address,
+  requests: readonly RelayrForwardRequest[],
+): boolean {
+  const ran = parseEventLogs({
+    abi: erc2771ForwarderAbi,
+    eventName: "ExecutedForwardRequest",
+    logs,
+  }).filter(
+    (log) =>
+      sameAddress(log.address, forwarder) &&
+      sameAddress(log.args.signer, requests[0].from),
+  );
+  return ran.length === requests.length && ran.every((log) => log.args.success);
+}
+
+/**
+ * Simulate a forwarder entry as it would run now, sent by `from` with `gas`
+ * (and `balance` in place of `from`'s own, for an entry that carries value).
+ * Throws when it reverts: a request that is not valid, or the call of a lone
+ * `execute` failing. A batch's calls are read from the simulation's logs, and
+ * a failing one throws {@link RELAYR_BATCH_CALL_FAILS_LINE}.
+ */
+export async function simulateRelayrForwardEntry(
+  client: Pick<PublicClient, "request" | "simulateCalls">,
+  {
+    entry,
+    from,
+    gas,
+    balance,
+  }: { entry: RelayrEntry; from: Address; gas: bigint; balance?: bigint },
+): Promise<void> {
+  const read = readEntry(entry);
+  const requests = read && relayrForwardRequests(read);
+  if (!read || !requests) throw new Error("Invalid relay authorization.");
+  if (requests.length > 1) {
+    let logs: Parameters<typeof batchRan>[0] | undefined;
+    try {
+      const { results } = await client.simulateCalls({
+        account: from,
+        calls: [{ to: read.target, data: read.data, value: read.value }],
+        ...(balance === undefined
+          ? {}
+          : { stateOverrides: [{ address: from, balance }] }),
+      });
+      if (results[0]?.status === "success") logs = results[0].logs ?? [];
+    } catch {
+      // ponytail: a node without eth_simulateV1 proves only that the batch
+      // runs (below), not each call in it; the destination proof still does.
+    }
+    if (logs && !batchRan(logs, read.target, requests)) {
+      throw new Error(RELAYR_BATCH_CALL_FAILS_LINE);
+    }
+  }
+  await simulateStateChangingTransaction(client, {
+    from,
+    to: read.target,
+    data: read.data,
+    value: read.value,
+    gas,
+    ...(balance === undefined ? {} : { balance }),
+  });
+}
+
 type ExpectedTransaction = {
   hash: Hex;
   chainId: number;
@@ -1910,26 +1984,16 @@ export async function verifyRelayrDestination(
   // A batch does not revert when one of its calls fails: each request must
   // have logged its own success.
   const requests = relayrForwardRequests(read);
-  if (requests && requests.length > 1) {
-    const ran = parseEventLogs({
-      abi: erc2771ForwarderAbi,
-      eventName: "ExecutedForwardRequest",
-      logs: receipt.logs,
-    }).filter(
-      (log) =>
-        sameAddress(log.address, read.target) &&
-        sameAddress(log.args.signer, requests[0].from),
+  if (
+    requests &&
+    requests.length > 1 &&
+    !batchRan(receipt.logs, read.target, requests)
+  ) {
+    throw new RelayrDestinationRevertedError(
+      "The destination receipt does not prove every signed Relayr call succeeded: one failed onchain. Keep the original bundle pending; do not pay again.",
+      hash,
+      read.chain,
     );
-    if (
-      ran.length !== requests.length ||
-      ran.some((log) => !log.args.success)
-    ) {
-      throw new RelayrDestinationRevertedError(
-        "The destination receipt does not prove every signed Relayr call succeeded: one failed onchain. Keep the original bundle pending; do not pay again.",
-        hash,
-        read.chain,
-      );
-    }
   }
   return receipt;
 }

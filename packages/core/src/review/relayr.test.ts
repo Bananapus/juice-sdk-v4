@@ -40,6 +40,7 @@ import {
   quoteExpired,
   readRelayrBundle,
   RELAYR_API,
+  RELAYR_BATCH_CALL_FAILS_LINE,
   RELAYR_FORWARDER_DEADLINE_SECONDS,
   RELAYR_NATIVE_TOKEN,
   RELAYR_REQUEST_RUN_MARGIN_SECONDS,
@@ -74,6 +75,7 @@ import {
   requireRelayrBundleUnpaid,
   requireRelayrPaymentRetry,
   requireRelayrPaymentRuntime,
+  simulateRelayrForwardEntry,
   simulateRelayrPayment,
   TRUSTED_FORWARDER_ABI,
   verifyRelayrDestination,
@@ -1911,6 +1913,49 @@ describe("Relayr forward requests", () => {
         RelayrDestinationRevertedError,
       );
     }
+  });
+
+  it("simulates a batch from its logs where the node can, and as one call where it can't", async () => {
+    const requests = requestsOf("0x1234", "0x5678");
+    const entry = relayrForwardEntry(1, requests);
+    const log = (success: boolean) => ({
+      address: FORWARDER,
+      topics: encodeEventTopics({
+        abi: erc2771ForwarderAbi,
+        eventName: "ExecutedForwardRequest",
+        args: { signer: ACCOUNT },
+      }),
+      data: encodeAbiParameters(
+        [{ type: "uint256" }, { type: "bool" }],
+        [0n, success],
+      ),
+    });
+    const client = (simulateCalls: () => Promise<unknown>) => {
+      const request = vi.fn(async () => "0x");
+      return {
+        request,
+        run: simulateRelayrForwardEntry(
+          { request, simulateCalls } as unknown as PublicClient,
+          { entry, from: ACCOUNT, gas: 1_000_000n, balance: 10n },
+        ),
+      };
+    };
+    const ran = (...successes: boolean[]) =>
+      client(async () => ({
+        results: [{ status: "success", logs: successes.map(log) }],
+      }));
+    const passed = ran(true, true);
+    await expect(passed.run).resolves.toBeUndefined();
+    expect(passed.request).toHaveBeenCalledTimes(1);
+    const failed = ran(true, false);
+    await expect(failed.run).rejects.toThrow(RELAYR_BATCH_CALL_FAILS_LINE);
+    expect(failed.request).not.toHaveBeenCalled();
+    // Without eth_simulateV1 the batch still has to run as one call.
+    const plain = client(async () => {
+      throw new Error("the method eth_simulateV1 does not exist");
+    });
+    await expect(plain.run).resolves.toBeUndefined();
+    expect(plain.request).toHaveBeenCalledTimes(1);
   });
 });
 
