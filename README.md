@@ -498,7 +498,8 @@ transaction, and do not distribute the same amounts again.
 
 ## Relayr sessions whose bundle won't run as signed
 
-A Relayr session signs one ERC-2771 forward request per chain. When its
+A Relayr session signs one ERC-2771 forward request per call; several on one
+chain take consecutive forwarder nonces and run in order. When its
 bundle won't run as signed (an unpaid quote released, a payment or a bundle
 that reverted, a nonce that moved), `@bananapus/nana-sdk-core/review/relayr`
 decides from the chain what the session may do next. These are Juicebox

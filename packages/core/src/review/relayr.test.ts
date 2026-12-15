@@ -5,6 +5,8 @@ import {
   AbiDecodingDataSizeTooSmallError,
   createPublicClient,
   decodeFunctionData,
+  encodeAbiParameters,
+  encodeEventTopics,
   encodeFunctionData,
   formatBlock,
   formatTransaction,
@@ -50,8 +52,11 @@ import {
   relayrDestinationHash,
   relayrDestinationHashes,
   relayrDestinationRecords,
+  relayrForwardEntry,
   relayrForwardRequest,
+  relayrForwardRequests,
   relayrForwarderDeadline,
+  relayrSignedRequests,
   relayrPaymentChains,
   relayrPaymentDetails,
   relayrPaymentOptions,
@@ -1810,6 +1815,101 @@ describe("Relayr forward requests", () => {
       null as unknown as RelayrEntry,
     ]) {
       expect(relayrForwardRequest(other)).toBeNull();
+    }
+  });
+
+  const requestsOf = (...data: Hex[]) =>
+    data.map((item) => relayrForwardRequest(forwarded(1, { data: item }))!);
+
+  it("runs one signer's requests on a chain as one entry, in order", () => {
+    const requests = requestsOf("0x1234", "0x5678");
+    expect(relayrForwardEntry(1, [requests[0]])).toEqual(forwarded());
+    const entry = relayrForwardEntry(1, requests);
+    expect(entry).toMatchObject({ chain: 1, target: FORWARDER, value: "10" });
+    expect(relayrForwardRequests(entry)).toEqual(requests);
+    // One request is asked for by the reader of one.
+    expect(relayrForwardRequest(entry)).toBeNull();
+    expect(relayrSignedRequests([entry, forwarded(10)], [4n, 5n, 9n])).toEqual(
+      [
+        [1, 4n],
+        [1, 5n],
+        [10, 9n],
+      ].map(([chainId, nonce]) => ({
+        chainId,
+        signer: ACCOUNT,
+        deadline: REQUESTS_DEADLINE,
+        nonce,
+      })),
+    );
+    expect(() => relayrForwardEntry(1, [])).toThrow("No forwarded request");
+  });
+
+  it("reads no batch it would not build", () => {
+    const requests = requestsOf("0x1234", "0x5678");
+    const batch = (
+      list: readonly (typeof requests)[number][],
+      refund: Address = "0x0000000000000000000000000000000000000000",
+    ): RelayrEntry => ({
+      chain: 1,
+      target: FORWARDER,
+      value: "0",
+      data: encodeFunctionData({
+        abi: erc2771ForwarderAbi,
+        functionName: "executeBatch",
+        args: [list, refund],
+      }),
+    });
+    for (const other of [
+      batch([requests[0]]),
+      batch(requests, ACCOUNT),
+      batch([requests[0], { ...requests[1], from: TARGET }]),
+    ]) {
+      expect(relayrForwardRequests(other)).toBeNull();
+    }
+  });
+
+  it("proves a batch only when every request logged its success", async () => {
+    const requests = requestsOf("0x1234", "0x5678");
+    const entry = relayrForwardEntry(1, requests);
+    const row = (...successes: boolean[]) => {
+      const fixture = onchain({
+        hash: HASH,
+        chainId: 1,
+        to: FORWARDER,
+        input: entry.data,
+        value: 10n,
+      });
+      return {
+        ...fixture,
+        receipt: {
+          ...fixture.receipt,
+          logs: successes.map((success, index) => ({
+            address: FORWARDER,
+            topics: encodeEventTopics({
+              abi: erc2771ForwarderAbi,
+              eventName: "ExecutedForwardRequest",
+              args: { signer: ACCOUNT },
+            }),
+            data: encodeAbiParameters(
+              [{ type: "uint256" }, { type: "bool" }],
+              [BigInt(index), success],
+            ),
+          })),
+        },
+      } as unknown as Onchain;
+    };
+    const prove = (...successes: boolean[]) =>
+      verifyRelayrDestination(asClient(proofClient([row(...successes)])), {
+        entry,
+        hash: HASH,
+      });
+    await expect(prove(true, true)).resolves.toMatchObject({
+      transactionHash: HASH,
+    });
+    for (const failed of [[true, false], [true], []]) {
+      await expect(prove(...failed)).rejects.toBeInstanceOf(
+        RelayrDestinationRevertedError,
+      );
     }
   });
 });

@@ -488,6 +488,34 @@ describe("classifying signed requests at a canonical finalized block (ruling R11
     ]);
   });
 
+  it("reads requests signed at consecutive nonces on one chain as unused while the forwarder waits at or after the first", async () => {
+    const pair: RelayrSignedRequest[] = ["4", "5"].map((nonce) => ({
+      chainId: 1,
+      signer: ALICE,
+      deadline: REQUEST_DEADLINE,
+      nonce,
+    }));
+    finalizedAt(REQUESTS_EXPIRED);
+    await expect(classify(pair)).resolves.toEqual({
+      live: false,
+      mayHaveRun: false,
+      unused: true,
+    });
+    // The first ran and the second expired: nothing may be signed again.
+    noncesOf({ 1: 5n });
+    await expect(relayrRequestStates(clientFor, pair)).resolves.toEqual([
+      { live: false, mayHaveRun: true, unused: false },
+      { live: false, mayHaveRun: false, unused: true },
+    ]);
+    // Below the first saved nonce is a reorg for both.
+    noncesOf({ 1: 3n });
+    await expect(classify(pair)).resolves.toEqual({
+      live: false,
+      mayHaveRun: false,
+      unused: false,
+    });
+  });
+
   it.each<[string, () => void]>([
     ["the node has no finalized block", () => (chains[1].timestamp = null)],
     [

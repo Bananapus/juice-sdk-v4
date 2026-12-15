@@ -32,6 +32,7 @@ import {
   RELAYR_PAYMENT_SELECTOR,
   RelayrPaymentNotSentError,
   relayrForwardRequest,
+  relayrForwardRequests,
   relayrPaymentAttemptOutcome,
   type RelayrEntry,
   type RelayrQuote,
@@ -1367,6 +1368,36 @@ describe("signReviewedForwardRequests", () => {
       gas: CALL.gas,
       signature: SIGNATURE,
     });
+  });
+
+  it("signs several calls on one chain at that chain's next nonces, in order", async () => {
+    const { deps, signTypedData } = relayrSetup();
+    reviewUi();
+    const entries = await signReviewedForwardRequests(
+      [CALL, { ...CALL, chainId: 1 }, { ...CALL, data: "0xabcdef02" }],
+      { account: ACCOUNT },
+      deps,
+    );
+    // One entry per chain, a chain's calls in the order given.
+    expect(
+      entries.map((entry) => [
+        entry.chain,
+        relayrForwardRequests(entry)?.map((request) => request.data),
+      ]),
+    ).toEqual([
+      [10, ["0xabcdef01", "0xabcdef02"]],
+      [1, ["0xabcdef01"]],
+    ]);
+    const nonces = (
+      signTypedData.mock.calls as unknown as [
+        { domain?: { chainId?: number }; message: { nonce: bigint } },
+      ][]
+    ).map(([typed]) => [Number(typed.domain?.chainId), typed.message.nonce]);
+    expect(nonces).toEqual([
+      [10, 4n],
+      [1, 4n],
+      [10, 5n],
+    ]);
   });
 
   it("refuses a destination that does not trust the forwarder", async () => {
