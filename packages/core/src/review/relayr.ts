@@ -4,12 +4,14 @@ import {
   encodeFunctionData,
   isAddress,
   keccak256,
+  parseEventLogs,
   RpcError,
   RpcRequestError,
   type Address,
   type Hex,
   type PublicClient,
   type TransactionReceipt,
+  zeroAddress,
 } from "viem";
 import {
   erc2771ForwarderAbi,
@@ -872,9 +874,9 @@ export async function bindRelayrQuote(
  * bindings: undefined when none is a forward request, and null when one can't
  * be read. Each binding must name its entry's chain, a Relayr chain. A call to
  * the chain's forwarder counts as raw only when it decodes to a function that
- * forwards nothing (a view such as `eip712Domain`); an `execute` must be one
- * {@link relayrForwardRequest} reads, and anything else (an `executeBatch`,
- * calldata that doesn't decode) can't be read.
+ * forwards nothing (a view such as `eip712Domain`); an `execute` or
+ * `executeBatch` must be one {@link relayrForwardRequests} reads, and anything
+ * else (calldata that doesn't decode) can't be read.
  */
 function requestsDeadlineOf(bindings: unknown): number | null | undefined {
   if (!Array.isArray(bindings)) return null;
@@ -903,14 +905,13 @@ function requestsDeadlineOf(bindings: unknown): number | null | undefined {
     } catch {
       return null;
     }
-    if (functionName === "executeBatch") return null;
-    if (functionName !== "execute") continue;
-    const request = relayrForwardRequest(entry as RelayrEntry);
-    if (!request) return null;
-    earliest =
-      earliest === undefined
-        ? request.deadline
-        : Math.min(earliest, request.deadline);
+    if (functionName !== "execute" && functionName !== "executeBatch") continue;
+    const requests = relayrForwardRequests(entry as RelayrEntry);
+    if (!requests) return null;
+    earliest = Math.min(
+      ...(earliest === undefined ? [] : [earliest]),
+      ...requests.map((request) => request.deadline),
+    );
   }
   return earliest;
 }
@@ -1372,6 +1373,73 @@ export function relayrForwarder(chainId: number): Address | undefined {
 export function relayrForwardRequest(
   entry: Pick<RelayrEntry, "chain" | "target" | "data">,
 ): RelayrForwardRequest | null {
+  const requests = relayrForwardRequests(entry);
+  return requests?.length === 1 ? requests[0] : null;
+}
+
+/**
+ * The entry that runs `requests` (one signer's, on `chainId`, in order)
+ * through the chain's canonical forwarder: an `execute` for one, and for
+ * several one `executeBatch` that refunds no one, so a request that is not
+ * valid reverts them all. Only a lone request carries value: several that
+ * do throw {@link RELAYR_BATCH_VALUE_LINE}.
+ */
+export function relayrForwardEntry(
+  chainId: number,
+  requests: readonly RelayrForwardRequest[],
+): RelayrEntry {
+  const forwarder = relayrForwarder(chainId);
+  if (!forwarder || !requests.length) {
+    throw new Error(`No forwarded request to run on chain ${chainId}.`);
+  }
+  // The forwarder sends the value of a batch's failed call to its refund
+  // receiver, here the zero address: a batch never carries value.
+  if (requests.length > 1 && requests.some((request) => request.value > 0n)) {
+    throw new Error(RELAYR_BATCH_VALUE_LINE);
+  }
+  const args = requests.map(
+    ({ from, to, value, gas, deadline, data, signature }) => ({
+      from,
+      to,
+      value,
+      gas,
+      deadline,
+      data,
+      signature,
+    }),
+  );
+  return {
+    chain: chainId,
+    target: forwarder,
+    data:
+      args.length === 1
+        ? encodeFunctionData({
+            abi: erc2771ForwarderAbi,
+            functionName: "execute",
+            args: [args[0]],
+          })
+        : encodeFunctionData({
+            abi: erc2771ForwarderAbi,
+            functionName: "executeBatch",
+            args: [args, zeroAddress],
+          }),
+    value: args[0].value.toString(),
+  };
+}
+
+/** The line for calls that send the chain's native token and so cannot share one chain's entry. */
+export const RELAYR_BATCH_VALUE_LINE =
+  "Calls that send the network's native token run one per chain in a bundle.";
+
+/**
+ * The ERC-2771 requests an entry carries, in the order they run: the one of an
+ * `execute`, or those of an `executeBatch` built by {@link relayrForwardEntry}
+ * (two or more, one signer, no refund receiver). Null for anything else, as
+ * {@link relayrForwardRequest} reads it.
+ */
+export function relayrForwardRequests(
+  entry: Pick<RelayrEntry, "chain" | "target" | "data">,
+): RelayrForwardRequest[] | null {
   const forwarder = relayrForwarder(entry?.chain);
   if (
     !forwarder ||
@@ -1385,18 +1453,108 @@ export function relayrForwardRequest(
       abi: erc2771ForwarderAbi,
       data: entry.data,
     });
-    if (decoded.functionName !== "execute") return null;
-    const [request] = decoded.args;
-    const encoded = encodeFunctionData({
-      abi: erc2771ForwarderAbi,
-      functionName: "execute",
-      args: [request],
-    });
-    return encoded.toLowerCase() === entry.data.toLowerCase()
-      ? { ...request }
+    let requests: readonly RelayrForwardRequest[];
+    if (decoded.functionName === "execute") {
+      requests = [decoded.args[0]];
+    } else if (decoded.functionName === "executeBatch") {
+      requests = decoded.args[0];
+      if (
+        requests.length < 2 ||
+        decoded.args[1] !== zeroAddress ||
+        requests.some((request) => !sameAddress(request.from, requests[0].from))
+      ) {
+        return null;
+      }
+    } else {
+      return null;
+    }
+    // Byte for byte: the builder's own encoding of these requests.
+    return relayrForwardEntry(entry.chain, requests).data.toLowerCase() ===
+      entry.data.toLowerCase()
+      ? requests.map((request) => ({ ...request }))
       : null;
   } catch {
     return null;
+  }
+}
+
+/** The line for a batch whose forwarder call runs while one of its requests' calls fails. */
+export const RELAYR_BATCH_CALL_FAILS_LINE =
+  "One of the relayed calls would fail onchain. Review the action again.";
+
+/** The line for a batch whose calls this network's node cannot check one by one. */
+export const RELAYR_BATCH_UNCHECKED_LINE =
+  "These calls cannot be checked together on this network right now. Try again in a moment.";
+
+/**
+ * Whether `logs` (a receipt's, or a simulation's) show every one of
+ * `requests` running successfully through `forwarder`: a batch does not
+ * revert when one of its calls fails.
+ */
+function batchRan(
+  logs: Parameters<typeof parseEventLogs>[0]["logs"],
+  forwarder: Address,
+  requests: readonly RelayrForwardRequest[],
+): boolean {
+  const ran = parseEventLogs({
+    abi: erc2771ForwarderAbi,
+    eventName: "ExecutedForwardRequest",
+    logs,
+  }).filter(
+    (log) =>
+      sameAddress(log.address, forwarder) &&
+      sameAddress(log.args.signer, requests[0].from),
+  );
+  return ran.length === requests.length && ran.every((log) => log.args.success);
+}
+
+/**
+ * Simulate a forwarder entry as it would run now, sent by `from` with `gas`
+ * (and `balance` in place of `from`'s own, for an entry that carries value).
+ * Throws when it reverts: a request that is not valid, or the call of a lone
+ * `execute` failing. A batch's calls are read from the simulation's logs: a
+ * failing one throws {@link RELAYR_BATCH_CALL_FAILS_LINE}, and a node that
+ * cannot simulate them throws {@link RELAYR_BATCH_UNCHECKED_LINE}.
+ */
+export async function simulateRelayrForwardEntry(
+  client: Pick<PublicClient, "request" | "simulateCalls">,
+  {
+    entry,
+    from,
+    gas,
+    balance,
+  }: { entry: RelayrEntry; from: Address; gas: bigint; balance?: bigint },
+): Promise<void> {
+  const read = readEntry(entry);
+  const requests = read && relayrForwardRequests(read);
+  if (!read || !requests) throw new Error("Invalid relay authorization.");
+  // A request that is not valid, or a lone call that fails, reverts here.
+  await simulateStateChangingTransaction(client, {
+    from,
+    to: read.target,
+    data: read.data,
+    value: read.value,
+    gas,
+    ...(balance === undefined ? {} : { balance }),
+  });
+  if (requests.length < 2) return;
+  // A batch runs through a failing call without reverting, so only its logs
+  // prove each call. A node that cannot report them proves nothing.
+  let logs: Parameters<typeof batchRan>[0];
+  try {
+    const { results } = await client.simulateCalls({
+      account: from,
+      calls: [{ to: read.target, data: read.data, value: read.value }],
+      ...(balance === undefined
+        ? {}
+        : { stateOverrides: [{ address: from, balance }] }),
+    });
+    logs = (results[0].status === "success" && results[0].logs) || [];
+  } catch {
+    throw new Error(RELAYR_BATCH_UNCHECKED_LINE);
+  }
+  if (!batchRan(logs, read.target, requests)) {
+    throw new Error(RELAYR_BATCH_CALL_FAILS_LINE);
   }
 }
 
@@ -1837,6 +1995,20 @@ export async function verifyRelayrDestination(
       read.chain,
     );
   }
+  // A batch does not revert when one of its calls fails: each request must
+  // have logged its own success.
+  const requests = relayrForwardRequests(read);
+  if (
+    requests &&
+    requests.length > 1 &&
+    !batchRan(receipt.logs, read.target, requests)
+  ) {
+    throw new RelayrDestinationRevertedError(
+      "The destination receipt does not prove every signed Relayr call succeeded: one failed onchain. Keep the original bundle pending; do not pay again.",
+      hash,
+      read.chain,
+    );
+  }
   return receipt;
 }
 
@@ -1910,12 +2082,13 @@ function* matchingDestinationRecords({
   }
   if (account !== undefined) {
     for (const { entry } of bindings) {
-      const request = relayrForwardRequest(entry);
+      const requests = relayrForwardRequests(entry);
       if (
         !isAddressLike(account) ||
-        !request ||
-        !sameAddress(request.from, account) ||
-        request.value !== uint256(entry.value)
+        !requests ||
+        !sameAddress(requests[0].from, account) ||
+        requests.reduce((total, request) => total + request.value, 0n) !==
+          uint256(entry.value)
       ) {
         throw new Error(
           "The saved relay authorization does not match its account or value.",
@@ -2183,10 +2356,11 @@ async function finalizedForwarderNonce(
 
 /**
  * The requests a session published, each read from its entry (an `execute`
- * on its chain's canonical forwarder, as {@link relayrForwardRequest} reads
- * it), with the nonce it was signed with when `nonces` has one for every
- * entry. Null when there are none, or one is not such a request: requests
- * that can't be read can't be classified, so they never count as dead.
+ * or `executeBatch` on its chain's canonical forwarder, as
+ * {@link relayrForwardRequests} reads it), with the nonce it was signed with
+ * when `nonces` has one for every request, in entry order. Null when there
+ * are none, or an entry is not such a call: requests that can't be read can't
+ * be classified, so they never count as dead.
  */
 export function relayrSignedRequests(
   entries:
@@ -2195,33 +2369,32 @@ export function relayrSignedRequests(
   nonces?: readonly (string | bigint)[],
 ): RelayrSignedRequest[] | null {
   const published = Array.isArray(entries) ? entries : [];
+  const read = published.map((entry) => relayrForwardRequests(entry));
+  if (!read.length || read.some((requests) => !requests)) return null;
+  const requests = read.flatMap((signed, index) =>
+    signed!.map((request) => ({
+      chainId: published[index].chain,
+      signer: request.from,
+      deadline: request.deadline,
+    })),
+  );
   const saved =
-    Array.isArray(nonces) && nonces.length === published.length
+    Array.isArray(nonces) && nonces.length === requests.length
       ? nonces
       : undefined;
-  const requests = published.flatMap((entry, index) => {
-    const request = relayrForwardRequest(entry);
-    return request
-      ? [
-          {
-            chainId: entry.chain,
-            signer: request.from,
-            deadline: request.deadline,
-            ...(saved ? { nonce: saved[index] } : {}),
-          },
-        ]
-      : [];
-  });
-  return published.length && requests.length === published.length
-    ? requests
-    : null;
+  return requests.map((request, index) => ({
+    ...request,
+    ...(saved ? { nonce: saved[index] } : {}),
+  }));
 }
 
 /**
  * The one classification of signed forward requests (ruling R114): each at a
  * canonical finalized block on its chain, read once per chain and signer with
- * `clientFor(chainId)`. Never throws for a chain it cannot read: its requests
- * are live.
+ * `clientFor(chainId)`. Several requests of one signer on one chain were
+ * signed at consecutive nonces and run in that order, so a later one is unused
+ * while the forwarder still waits at or after the first of them. Never throws
+ * for a chain it cannot read: its requests are live.
  */
 export async function relayrRequestStates(
   clientFor: (chainId: number) => RelayrFinalizedClient | undefined,
@@ -2231,6 +2404,18 @@ export async function relayrRequestStates(
     string,
     ReturnType<typeof finalizedForwarderNonce>
   >();
+  const keyOf = (chainId: number, signer: Address) =>
+    `${chainId}:${String(signer).toLowerCase()}`;
+  // The first nonce each signer's requests on a chain were signed at.
+  const first = new Map<string, bigint>();
+  for (const { chainId, signer, nonce } of requests) {
+    const saved = nonce === undefined ? null : uint256(nonce);
+    const key = keyOf(chainId, signer);
+    const lowest = first.get(key);
+    if (saved !== null && (lowest === undefined || saved < lowest)) {
+      first.set(key, saved);
+    }
+  }
   return Promise.all(
     requests.map(
       async ({
@@ -2239,7 +2424,7 @@ export async function relayrRequestStates(
         deadline,
         nonce,
       }): Promise<RelayrRequestState> => {
-        const key = `${chainId}:${String(signer).toLowerCase()}`;
+        const key = keyOf(chainId, signer);
         if (!finalized.has(key)) {
           finalized.set(
             key,
@@ -2259,7 +2444,8 @@ export async function relayrRequestStates(
             return {
               live: false,
               mayHaveRun: saved === null,
-              unused: block.nonce === saved,
+              // Below the first saved nonce is a reorg, never unused.
+              unused: saved !== null && block.nonce >= first.get(key)!,
             };
           }
         }

@@ -40,13 +40,15 @@ import {
   quoteExpired,
   readRelayrBundle,
   RELAYR_API,
+  RELAYR_BATCH_VALUE_LINE,
   RELAYR_PAYMENT_ADDRESS,
   RELAYR_PAYMENT_GAS,
   RELAYR_PAYMENT_SELECTOR,
   relayrBundleRequest,
   relayrForwarder,
   relayrForwarderDeadline,
-  relayrForwardRequest,
+  relayrForwardEntry,
+  relayrForwardRequests,
   relayrPaymentChains,
   relayrPaymentDetails,
   relayrPaymentOptions,
@@ -66,6 +68,7 @@ import {
   verifyRelayrPayment,
   type RelayrBundle,
   type RelayrEntry,
+  type RelayrForwardRequest,
   type RelayrPaymentDetails,
   type RelayrQuote,
   type RelayrSentPayment,
@@ -233,9 +236,11 @@ async function trustsForwarder(
 
 /**
  * The forward request each call is signed as: from `account`, with the
- * forwarder nonce read now and the default deadline. Refuses more than one
- * call per chain, chains outside one Relayr network family, a gas limit that
- * is not positive, and a destination that does not trust the forwarder.
+ * forwarder nonce read now and the default deadline. Several calls on one
+ * chain take that chain's next nonces in the order given, the order Relayr
+ * runs them in (its per-chain virtual nonces count the same way). Refuses
+ * chains outside one Relayr network family, a gas limit that is not positive,
+ * and a destination that does not trust the forwarder.
  */
 async function forwardRequests(
   calls: readonly RelayrReviewedCall[],
@@ -251,29 +256,50 @@ async function forwardRequests(
   }));
   if (!read.length) throw new Error("Choose at least one chain.");
   const chainIds = read.map((call) => call.chainId);
-  if (!relayrSupportsChains(chainIds)) {
+  if (!relayrSupportsChains([...new Set(chainIds)])) {
     throw new Error(
-      "Relayr runs one call per supported destination, all mainnets or all testnets.",
+      "Relayr runs calls on supported destinations, all mainnets or all testnets.",
     );
   }
   if (read.some((call) => typeof call.gas !== "bigint" || call.gas <= 0n)) {
     throw new Error("Each relayed call needs a positive gas limit.");
   }
+  // Nothing is signed for a batch the forwarder could not run safely.
+  if (
+    read.some(
+      (call) =>
+        call.value > 0n &&
+        chainIds.indexOf(call.chainId) !== chainIds.lastIndexOf(call.chainId),
+    )
+  ) {
+    throw new Error(RELAYR_BATCH_VALUE_LINE);
+  }
   const deadline = relayrForwarderDeadline();
+  // One read per chain: its calls sign at that nonce, then the ones after it.
+  const nonces = new Map<number, Promise<bigint>>();
+  const position = new Map<number, number>();
   return Promise.all(
     read.map(async (call) => {
       const client = clientFor(call.chainId);
+      const offset = position.get(call.chainId) ?? 0;
+      position.set(call.chainId, offset + 1);
       if (!(await trustsForwarder(client, call.chainId, call.target))) {
         throw new Error(
           `The target on chain ${call.chainId} does not trust the canonical forwarder. Send this action directly.`,
         );
       }
-      const nonce = await client.readContract({
-        address: forwarderOn(call.chainId),
-        abi: erc2771ForwarderAbi,
-        functionName: "nonces",
-        args: [account],
-      });
+      if (!nonces.has(call.chainId)) {
+        nonces.set(
+          call.chainId,
+          client.readContract({
+            address: forwarderOn(call.chainId),
+            abi: erc2771ForwarderAbi,
+            functionName: "nonces",
+            args: [account],
+          }),
+        );
+      }
+      const nonce = (await nonces.get(call.chainId)!) + BigInt(offset);
       return {
         chainId: call.chainId,
         request: {
@@ -290,23 +316,28 @@ async function forwardRequests(
   );
 }
 
-/** The bundle entry that runs `request` with `signature` through the chain's forwarder. */
-function entryOf(
-  chainId: number,
-  request: Omit<ReviewedForwardRequest, "nonce">,
-  signature: Hex,
-): RelayrEntry {
-  const { from, to, value, gas, deadline, data } = request;
-  return {
-    chain: chainId,
-    target: forwarderOn(chainId),
-    data: encodeFunctionData({
-      abi: erc2771ForwarderAbi,
-      functionName: "execute",
-      args: [{ from, to, value, gas, deadline, data, signature }],
-    }),
-    value: value.toString(),
-  };
+/**
+ * The bundle entries that run signed `requests`: one per chain, in the order
+ * each chain first appears, a chain's requests in the order given.
+ */
+function entriesOf(
+  requests: readonly {
+    chainId: number;
+    request: Omit<ReviewedForwardRequest, "nonce">;
+    signature: Hex;
+  }[],
+): RelayrEntry[] {
+  const chains = new Map<number, RelayrForwardRequest[]>();
+  for (const { chainId, request, signature } of requests) {
+    const { from, to, value, gas, deadline, data } = request;
+    chains.set(chainId, [
+      ...(chains.get(chainId) ?? []),
+      { from, to, value, gas, deadline, data, signature },
+    ]);
+  }
+  return [...chains].map(([chainId, signed]) =>
+    relayrForwardEntry(chainId, signed),
+  );
 }
 
 /** Post `entries` to Relayr and bind its quote to them (see {@link bindRelayrQuote}). */
@@ -388,20 +419,30 @@ function paymentOn(quote: RelayrQuote, chainId: number): RelayrPaymentDetails {
 
 /** The calls a quote's bundle runs, as a plan holds them; a raw value that can't be read matches none. */
 function quotedCalls(quote: RelayrQuote): ReviewedPlanCall[] {
-  return quote.expectedTransactions.map(({ chain, entry }) => {
-    const request = relayrForwardRequest(entry);
-    if (request) {
-      const { from, to, data, value, gas } = request;
-      return { chainId: chain, from, to, data, value, gas };
-    }
-    return {
-      chainId: chain,
-      from: "relayr",
-      to: entry.target,
-      data: entry.data,
-      value: /^\d+$/u.test(entry.value) ? BigInt(entry.value) : -1n,
-    };
-  });
+  return quote.expectedTransactions.flatMap(
+    ({ chain, entry }): ReviewedPlanCall[] => {
+      const requests = relayrForwardRequests(entry);
+      if (requests) {
+        return requests.map(({ from, to, data, value, gas }) => ({
+          chainId: chain,
+          from,
+          to,
+          data,
+          value,
+          gas,
+        }));
+      }
+      return [
+        {
+          chainId: chain,
+          from: "relayr",
+          to: entry.target,
+          data: entry.data,
+          value: /^\d+$/u.test(entry.value) ? BigInt(entry.value) : -1n,
+        },
+      ];
+    },
+  );
 }
 
 function withMargin(fee: bigint): bigint {
@@ -420,34 +461,49 @@ async function standInFee(
   deadline: number,
 ): Promise<bigint> {
   const signer = privateKeyToAccount(generatePrivateKey());
-  const entries = await Promise.all(
-    calls.map(async ({ chainId, target, data, value, gas, raw }) => {
-      // Anyone may run a raw call: it is its own stand-in.
-      if (raw) return { chain: chainId, target, data, value: value.toString() };
-      const request = {
-        from: signer.address,
-        to: target,
-        value,
-        gas,
-        deadline,
-        data,
-      };
-      const signature = await signer.signTypedData({
-        domain: {
-          name: "Juicebox",
-          version: "1",
-          chainId,
-          verifyingContract: forwarderOn(chainId),
-        },
-        types: FORWARD_REQUEST_TYPES,
-        primaryType: "ForwardRequest",
-        // A key made now has used no forwarder nonce.
-        message: { ...request, nonce: 0n },
-      });
-      return entryOf(chainId, request, signature);
-    }),
+  const position = new Map<number, number>();
+  // Anyone may run a raw call: it is its own stand-in.
+  const raw = calls
+    .filter((call) => call.raw)
+    .map(({ chainId, target, data, value }) => ({
+      chain: chainId,
+      target,
+      data,
+      value: value.toString(),
+    }));
+  const signed = await Promise.all(
+    calls
+      .filter((call) => !call.raw)
+      .map(async ({ chainId, target, data, value, gas }) => {
+        // A key made now has used no forwarder nonce: its calls on a chain count up from 0.
+        const nonce = BigInt(position.get(chainId) ?? 0);
+        position.set(chainId, Number(nonce) + 1);
+        const request = {
+          from: signer.address,
+          to: target,
+          value,
+          gas,
+          deadline,
+          data,
+        };
+        const signature = await signer.signTypedData({
+          domain: {
+            name: "Juicebox",
+            version: "1",
+            chainId,
+            verifyingContract: forwarderOn(chainId),
+          },
+          types: FORWARD_REQUEST_TYPES,
+          primaryType: "ForwardRequest",
+          message: { ...request, nonce },
+        });
+        return { chainId, request, signature };
+      }),
   );
-  return paymentOn(await postBundle(entries), paymentChainId).amount;
+  return paymentOn(
+    await postBundle([...raw, ...entriesOf(signed)]),
+    paymentChainId,
+  ).amount;
 }
 
 /**
@@ -903,7 +959,8 @@ async function sendPayment(
 
 /**
  * Signs `calls` as ERC-2771 forward requests after one review of the
- * requests, decoded, and returns the Relayr bundle entries that run them.
+ * requests, decoded, and returns the Relayr bundle entries that run them: one
+ * per chain, a chain's calls in the order given (see {@link relayrForwardEntry}).
  * Each destination must trust the chain's canonical forwarder. Nothing is
  * posted or paid.
  */
@@ -946,8 +1003,12 @@ export async function signReviewedForwardRequests(
     () => assertLocksHeld(action.locks),
     () => assertLocksHeld(action.locks),
   );
-  return requests.map(({ chainId, request }, index) =>
-    entryOf(chainId, request, signatures[index]),
+  return entriesOf(
+    requests.map(({ chainId, request }, index) => ({
+      chainId,
+      request,
+      signature: signatures[index],
+    })),
   );
 }
 

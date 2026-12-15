@@ -402,8 +402,11 @@ const budgets = {
     // Both the source and generated 6.11.3 package measure 25,434,877 B unpacked.
     // The shared hook read ABIs and fungible cash-out diagnostic measure
     // 2,000,604 bytes packed, 25,454,087 bytes unpacked and 1,979 entries.
-    packed: 2_002_000,
-    unpacked: 25_456_000,
+    // Batched forwarder entries (several calls on one chain in one Relayr
+    // bundle) measure 2,004,753 bytes packed and 25,492,204 bytes unpacked
+    // before release notes.
+    packed: 2_008_000,
+    unpacked: 25_500_000,
     entries: 1_979,
   },
   "@bananapus/nana-sdk-react": {
