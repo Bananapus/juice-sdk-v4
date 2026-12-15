@@ -1525,7 +1525,7 @@ export async function simulateRelayrForwardEntry(
           ? {}
           : { stateOverrides: [{ address: from, balance }] }),
       });
-      if (results[0]?.status === "success") logs = results[0].logs ?? [];
+      if (results[0].status === "success") logs = results[0].logs ?? [];
     } catch {
       // ponytail: a node without eth_simulateV1 proves only that the batch
       // runs (below), not each call in it; the destination proof still does.
@@ -2431,10 +2431,7 @@ export async function relayrRequestStates(
               live: false,
               mayHaveRun: saved === null,
               // Below the first saved nonce is a reorg, never unused.
-              unused:
-                saved !== null &&
-                block.nonce <= saved &&
-                block.nonce >= (first.get(key) ?? saved),
+              unused: saved !== null && block.nonce >= first.get(key)!,
             };
           }
         }

@@ -1930,20 +1930,28 @@ describe("Relayr forward requests", () => {
         [0n, success],
       ),
     });
-    const client = (simulateCalls: () => Promise<unknown>) => {
+    const client = (
+      simulateCalls: () => Promise<unknown>,
+      simulated: RelayrEntry = entry,
+      balance?: bigint,
+    ) => {
       const request = vi.fn(async () => "0x");
       return {
         request,
         run: simulateRelayrForwardEntry(
           { request, simulateCalls } as unknown as PublicClient,
-          { entry, from: ACCOUNT, gas: 1_000_000n, balance: 10n },
+          { entry: simulated, from: ACCOUNT, gas: 1_000_000n, balance },
         ),
       };
     };
     const ran = (...successes: boolean[]) =>
-      client(async () => ({
-        results: [{ status: "success", logs: successes.map(log) }],
-      }));
+      client(
+        async () => ({
+          results: [{ status: "success", logs: successes.map(log) }],
+        }),
+        entry,
+        10n,
+      );
     const passed = ran(true, true);
     await expect(passed.run).resolves.toBeUndefined();
     expect(passed.request).toHaveBeenCalledTimes(1);
@@ -1956,6 +1964,20 @@ describe("Relayr forward requests", () => {
     });
     await expect(plain.run).resolves.toBeUndefined();
     expect(plain.request).toHaveBeenCalledTimes(1);
+    // A batch the node says fails is left to the one call, which reverts.
+    const reverts = client(async () => ({ results: [{ status: "failure" }] }));
+    await expect(reverts.run).resolves.toBeUndefined();
+    // A node that reports no logs proves no call ran.
+    const silent = client(async () => ({ results: [{ status: "success" }] }));
+    await expect(silent.run).rejects.toThrow(RELAYR_BATCH_CALL_FAILS_LINE);
+    // One request is simulated as its one call, which reverts when it fails.
+    const never = vi.fn();
+    const single = client(never, forwarded());
+    await expect(single.run).resolves.toBeUndefined();
+    expect(never).not.toHaveBeenCalled();
+    await expect(
+      client(never, { ...entry, data: "0x1234" }).run,
+    ).rejects.toThrow("Invalid relay authorization.");
   });
 });
 
