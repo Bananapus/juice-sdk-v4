@@ -239,7 +239,8 @@ export function createJBCenterLimiter({
   function spent(): boolean {
     if (perMinute === undefined) return false;
     const now = Date.now();
-    while (started.length > 0 && started[0]! <= now - MINUTE_MS) started.shift();
+    while (started.length > 0 && started[0]! <= now - MINUTE_MS)
+      started.shift();
     if (started.length < perMinute) return false;
     hold(started[0]! + MINUTE_MS - now);
     return true;
