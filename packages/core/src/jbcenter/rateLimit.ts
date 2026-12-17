@@ -73,14 +73,30 @@ const NESTED =
 /** The longest a refusal holds a limiter's slots: Center's window is a minute. */
 export const JBCENTER_MAX_RATE_LIMIT_PAUSE_MS = 60_000;
 
+const MINUTE_MS = 60_000;
+
+/** Requests a first-party page may start in any minute: 480, headroom below Center's 600. */
+const JBCENTER_FIRST_PARTY_PER_MINUTE = 480;
+
+/** Requests a first-party page keeps in flight at once, every chain's together. */
+const JBCENTER_FIRST_PARTY_SLOTS = 16;
+
 /**
- * First-party browser RPC admission: one queue shared by every chain. Starts
- * are 125 ms apart, leaving headroom below Center's 600 requests/minute;
- * slow responses hold no later request. Pass this as the provider's limiter
- * so time spent queued or waiting out Retry-After precedes its network timeout.
+ * First-party browser RPC admission: one queue shared by every chain. A page
+ * load's reads start at once, up to 16 in flight and 432 in any 60 seconds;
+ * priority reads go first and may use 4 more slots and the rest of the 480,
+ * the same minute's total the old 125 ms spacing allowed and below Center's
+ * 600. That keeps one page under Center's limit; pages open in
+ * several tabs of one IP share Center's 600 and can still be refused, which
+ * pauses each limiter for the Retry-After it reads.
+ * Pass this as the provider's limiter so time spent queued or waiting out
+ * Retry-After precedes its network timeout.
  */
 export function createPacedJBCenterLimiter(): JBCenterLimiter {
-  return createJBCenterLimiter({ slots: Infinity, startIntervalMs: 125 });
+  return createJBCenterLimiter({
+    slots: JBCENTER_FIRST_PARTY_SLOTS,
+    perMinute: JBCENTER_FIRST_PARTY_PER_MINUTE,
+  });
 }
 
 export type JBCenterLimiterOptions = {
@@ -95,13 +111,21 @@ export type JBCenterLimiterOptions = {
   slots: number;
   /** Whole milliseconds between starts, up to 2^31 - 1; zero keeps concurrency-only limiting. */
   startIntervalMs?: number;
+  /**
+   * At most this many starts in any 60 seconds, a positive safe integer,
+   * a tenth of it kept for priority requests. Center counts a fixed minute,
+   * and no fixed minute can hold more starts than the rolling 60 seconds that
+   * covers it. Unset, starts are not counted.
+   */
+  perMinute?: number;
 };
 
 /** Requests that share JB Center's rate limit. One limiter serves a whole page. */
 export type JBCenterLimiter = {
   /**
-   * `send`, once one of the limiter's slots is free: requests start in the
-   * order they came, at most `slots` at once. When Center refuses one with a
+   * `send`, once one of the limiter's slots is free: priority requests start
+   * first, then the rest, each in the order they came, at most `slots` at once
+   * and 4 more for priority requests. When Center refuses one with a
    * 429 that says how long to wait, nothing starts until that has passed, a
    * minute at most ({@link JBCENTER_MAX_RATE_LIMIT_PAUSE_MS}): every request in
    * the minute would be refused, and would count. A request whose `signal`
@@ -115,7 +139,15 @@ export type JBCenterLimiter = {
    */
   run<T>(
     send: () => Promise<T>,
-    options?: { signal?: AbortSignal },
+    options?: {
+      signal?: AbortSignal;
+      /**
+       * A read someone waits on, such as a payer's quote: it starts ahead of
+       * every waiting request, may use 4 slots past `slots`, and may spend the
+       * tenth of `perMinute` other requests leave for it.
+       */
+      priority?: boolean;
+    },
   ): Promise<T>;
   /**
    * `transport`, with every request it sends in one of the limiter's slots.
@@ -132,30 +164,62 @@ export type JBCenterLimiter = {
   transport(transport: Transport): Transport;
 };
 
-/** Tasks that wait their turn: at most `room` under way at once, started in the order they joined, none while `held`. */
+/**
+ * Tasks that wait their turn, started in the order they joined, priority ones
+ * first: at most `room` under way at once, `room` plus PRIORITY_ROOM for a
+ * priority task, and none while `admits` refuses its kind.
+ */
 type Line = {
-  join<T>(task: () => Promise<T>, signal: AbortSignal | undefined): Promise<T>;
-  /** Starts what waits, as far as there is room, once `held` no longer holds the line. */
+  join<T>(
+    task: () => Promise<T>,
+    signal: AbortSignal | undefined,
+    priority: boolean,
+  ): Promise<T>;
+  /** Starts what waits, as far as there is room and `admits` allows. */
   resume(): void;
 };
 
-function line(room: number, held: () => boolean): Line {
+/** Slots only priority requests may use, so a payer's read never waits behind a full page of background reads. */
+const PRIORITY_ROOM = 4;
+
+function line(
+  room: number,
+  admits: (priority: boolean) => boolean,
+  idle: () => void,
+): Line {
   let running = 0;
-  /** What waits, in the order it joined. */
+  /** What waits, in the order it joined, per kind. */
+  const urgent = new Set<() => void>();
   const waiting = new Set<() => void>();
 
-  function resume() {
-    while (!held() && running < room && waiting.size > 0) {
-      const [next] = waiting;
-      waiting.delete(next);
-      next();
+  function next(): (() => void) | undefined {
+    if (urgent.size > 0) {
+      // A waiting priority request is never passed: room or budget that
+      // keeps it waiting keeps every background request waiting too.
+      if (running >= room + PRIORITY_ROOM || !admits(true)) return undefined;
+      const [task] = urgent;
+      urgent.delete(task);
+      return task;
     }
+    if (waiting.size > 0 && running < room && admits(false)) {
+      const [task] = waiting;
+      waiting.delete(task);
+      return task;
+    }
+    return undefined;
+  }
+
+  function resume() {
+    for (let task = next(); task; task = next()) task();
+    if (urgent.size === 0 && waiting.size === 0) idle();
   }
 
   function join<T>(
     task: () => Promise<T>,
     signal: AbortSignal | undefined,
+    priority: boolean,
   ): Promise<T> {
+    const queue = priority ? urgent : waiting;
     return new Promise<T>((resolve, reject) => {
       if (signal?.aborted) return reject(signal.reason);
       function start() {
@@ -169,17 +233,21 @@ function line(room: number, held: () => boolean): Line {
           });
       }
       function leave() {
-        waiting.delete(start);
+        queue.delete(start);
+        if (urgent.size === 0 && waiting.size === 0) idle();
         reject(signal!.reason);
       }
       signal?.addEventListener("abort", leave, { once: true });
-      waiting.add(start);
+      queue.add(start);
       resume();
     });
   }
 
   return { join, resume };
 }
+
+/** Elapsed time, unmoved by changes to the wall clock. */
+const now = () => performance.now();
 
 /**
  * A limiter for every request a page sends to JB Center: create one when the
@@ -191,6 +259,7 @@ function line(room: number, held: () => boolean): Line {
 export function createJBCenterLimiter({
   slots,
   startIntervalMs = 0,
+  perMinute,
 }: JBCenterLimiterOptions): JBCenterLimiter {
   if (slots !== Infinity && (!Number.isSafeInteger(slots) || slots <= 0)) {
     throw new TypeError("slots must be a positive safe integer or Infinity");
@@ -204,14 +273,57 @@ export function createJBCenterLimiter({
       "startIntervalMs must be a whole number from 0 to 2147483647",
     );
   }
-  /** When the slots open again after a refusal, by the clock, and the timer that opens them. */
+  if (
+    perMinute !== undefined &&
+    (!Number.isSafeInteger(perMinute) || perMinute <= 0)
+  ) {
+    throw new TypeError("perMinute must be a positive safe integer");
+  }
+  /** When the slots open again after a refusal, by elapsed time, and the timer that opens them. */
   let resumeAt = 0;
   let paused: ReturnType<typeof setTimeout> | undefined;
-  const queue = line(slots, () => paused !== undefined);
+  /** When the requests of the last 60 seconds started, oldest first, while perMinute is set. */
+  const started: number[] = [];
+  /** A tenth of the minute's budget that only priority requests may spend. */
+  const reserved = perMinute === undefined ? 0 : Math.floor(perMinute / 10);
+  /** The timer that wakes the line when a start ages out, and when it fires. */
+  let refill: ReturnType<typeof setTimeout> | undefined;
+  let refillAt = 0;
+  /** Whether a request of this kind may start within the minute's budget; if not, wakes the line once it may. */
+  function withinBudget(priority: boolean): boolean {
+    if (perMinute === undefined) return true;
+    const at = now();
+    while (started.length > 0 && started[0]! <= at - MINUTE_MS) started.shift();
+    const budget = priority ? perMinute : perMinute - reserved;
+    if (started.length < budget) return true;
+    // The start that must age out before this kind fits again.
+    const wakeAt = started[started.length - budget]! + MINUTE_MS;
+    if (refill === undefined || wakeAt < refillAt) {
+      clearTimeout(refill);
+      refillAt = wakeAt;
+      refill = setTimeout(
+        () => {
+          refill = undefined;
+          queue.resume();
+        },
+        Math.max(0, wakeAt - at),
+      );
+    }
+    return false;
+  }
+  const queue = line(
+    slots,
+    (priority) => paused === undefined && withinBudget(priority),
+    // Nothing waits for the budget any more: its wake-up would only keep a process alive.
+    () => {
+      clearTimeout(refill);
+      refill = undefined;
+    },
+  );
 
   /** Holds every slot for `ms`, or until a later end a refusal already set. */
   function hold(ms: number) {
-    const until = Date.now() + ms;
+    const until = now() + ms;
     if (paused !== undefined && until <= resumeAt) return;
     clearTimeout(paused);
     resumeAt = until;
@@ -227,6 +339,7 @@ export function createJBCenterLimiter({
   /** `send()`, with every request it asks this limiter for before it returns refused. */
   function begin<T>(send: () => Promise<T>): Promise<T> {
     starting = true;
+    if (perMinute !== undefined) started.push(now());
     if (startIntervalMs > 0) hold(startIntervalMs);
     try {
       return send();
@@ -237,22 +350,31 @@ export function createJBCenterLimiter({
 
   function run<T>(
     send: () => Promise<T>,
-    { signal }: { signal?: AbortSignal } = {},
+    {
+      signal,
+      priority = false,
+    }: { signal?: AbortSignal; priority?: boolean } = {},
   ): Promise<T> {
     // Asked for by a request this limiter is starting, it would wait on the
     // slot that request holds, and the request on it.
     if (starting) return Promise.reject(new TypeError(NESTED));
-    return queue.join(async () => {
-      try {
-        return await begin(send);
-      } catch (error) {
-        const seconds = isRateLimited(error) ? retryAfterOf(error) : undefined;
-        if (seconds !== undefined && seconds > 0) {
-          hold(Math.min(seconds * 1_000, JBCENTER_MAX_RATE_LIMIT_PAUSE_MS));
+    return queue.join(
+      async () => {
+        try {
+          return await begin(send);
+        } catch (error) {
+          const seconds = isRateLimited(error)
+            ? retryAfterOf(error)
+            : undefined;
+          if (seconds !== undefined && seconds > 0) {
+            hold(Math.min(seconds * 1_000, JBCENTER_MAX_RATE_LIMIT_PAUSE_MS));
+          }
+          throw error;
         }
-        throw error;
-      }
-    }, signal);
+      },
+      signal,
+      priority,
+    );
   }
 
   function transport(wrapped: Transport): Transport {
