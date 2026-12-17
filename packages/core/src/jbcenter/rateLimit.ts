@@ -73,14 +73,27 @@ const NESTED =
 /** The longest a refusal holds a limiter's slots: Center's window is a minute. */
 export const JBCENTER_MAX_RATE_LIMIT_PAUSE_MS = 60_000;
 
+const MINUTE_MS = 60_000;
+
+/** Requests a first-party page may start in any minute: 480, headroom below Center's 600. */
+const JBCENTER_FIRST_PARTY_PER_MINUTE = 480;
+
+/** Requests a first-party page keeps in flight at once, every chain's together. */
+const JBCENTER_FIRST_PARTY_SLOTS = 16;
+
 /**
- * First-party browser RPC admission: one queue shared by every chain. Starts
- * are 125 ms apart, leaving headroom below Center's 600 requests/minute;
- * slow responses hold no later request. Pass this as the provider's limiter
- * so time spent queued or waiting out Retry-After precedes its network timeout.
+ * First-party browser RPC admission: one queue shared by every chain. A page
+ * load's reads start at once, up to 16 in flight, and at most 480 start in
+ * any 60 seconds, the same minute's total the old 125 ms spacing allowed,
+ * kept below Center's 600 so a page never trips its fixed-minute refusal.
+ * Pass this as the provider's limiter so time spent queued or waiting out
+ * Retry-After precedes its network timeout.
  */
 export function createPacedJBCenterLimiter(): JBCenterLimiter {
-  return createJBCenterLimiter({ slots: Infinity, startIntervalMs: 125 });
+  return createJBCenterLimiter({
+    slots: JBCENTER_FIRST_PARTY_SLOTS,
+    perMinute: JBCENTER_FIRST_PARTY_PER_MINUTE,
+  });
 }
 
 export type JBCenterLimiterOptions = {
@@ -95,6 +108,12 @@ export type JBCenterLimiterOptions = {
   slots: number;
   /** Whole milliseconds between starts, up to 2^31 - 1; zero keeps concurrency-only limiting. */
   startIntervalMs?: number;
+  /**
+   * At most this many starts in any 60 seconds, a positive safe integer.
+   * Center counts a fixed minute, and no fixed minute can hold more starts
+   * than the rolling 60 seconds that covers it. Unset, starts are not counted.
+   */
+  perMinute?: number;
 };
 
 /** Requests that share JB Center's rate limit. One limiter serves a whole page. */
@@ -191,6 +210,7 @@ function line(room: number, held: () => boolean): Line {
 export function createJBCenterLimiter({
   slots,
   startIntervalMs = 0,
+  perMinute,
 }: JBCenterLimiterOptions): JBCenterLimiter {
   if (slots !== Infinity && (!Number.isSafeInteger(slots) || slots <= 0)) {
     throw new TypeError("slots must be a positive safe integer or Infinity");
@@ -204,10 +224,27 @@ export function createJBCenterLimiter({
       "startIntervalMs must be a whole number from 0 to 2147483647",
     );
   }
+  if (
+    perMinute !== undefined &&
+    (!Number.isSafeInteger(perMinute) || perMinute <= 0)
+  ) {
+    throw new TypeError("perMinute must be a positive safe integer");
+  }
   /** When the slots open again after a refusal, by the clock, and the timer that opens them. */
   let resumeAt = 0;
   let paused: ReturnType<typeof setTimeout> | undefined;
-  const queue = line(slots, () => paused !== undefined);
+  /** When the requests of the last 60 seconds started, oldest first, while perMinute is set. */
+  const started: number[] = [];
+  /** Whether the minute's budget is spent; if so, holds the line until its oldest start ages out. */
+  function spent(): boolean {
+    if (perMinute === undefined) return false;
+    const now = Date.now();
+    while (started.length > 0 && started[0]! <= now - MINUTE_MS) started.shift();
+    if (started.length < perMinute) return false;
+    hold(started[0]! + MINUTE_MS - now);
+    return true;
+  }
+  const queue = line(slots, () => paused !== undefined || spent());
 
   /** Holds every slot for `ms`, or until a later end a refusal already set. */
   function hold(ms: number) {
@@ -227,6 +264,7 @@ export function createJBCenterLimiter({
   /** `send()`, with every request it asks this limiter for before it returns refused. */
   function begin<T>(send: () => Promise<T>): Promise<T> {
     starting = true;
+    if (perMinute !== undefined) started.push(Date.now());
     if (startIntervalMs > 0) hold(startIntervalMs);
     try {
       return send();
