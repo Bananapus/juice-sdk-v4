@@ -6,7 +6,9 @@ import {
 } from "../jbcenter.js";
 
 beforeEach(() => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "Date", "performance"],
+  });
   vi.setSystemTime(0);
 });
 afterEach(() => {
@@ -71,23 +73,80 @@ describe("RPC request admission pacing", () => {
     await Promise.all(requests);
   });
 
-  it("starts at most 480 in any 60 seconds and resumes as the oldest ages out", async () => {
+  it("starts at most 432 background reads in any 60 seconds, refilling as each ages out", async () => {
     const starts: number[] = [];
     const limiter = createPacedJBCenterLimiter();
     const send = async () => {
-      starts.push(Date.now());
+      starts.push(performance.now());
     };
-    await Promise.all(Array.from({ length: 240 }, () => limiter.run(send)));
-    vi.setSystemTime(30_000);
-    const later = Array.from({ length: 250 }, () => limiter.run(send));
+    await Promise.all(Array.from({ length: 216 }, () => limiter.run(send)));
+    await vi.advanceTimersByTimeAsync(30_000);
+    const later = Array.from({ length: 433 }, () => limiter.run(send));
     await vi.advanceTimersByTimeAsync(0);
-    expect(starts).toHaveLength(480);
+    expect(starts).toHaveLength(432);
     await vi.advanceTimersByTimeAsync(29_999);
-    expect(starts).toHaveLength(480);
+    expect(starts).toHaveLength(432);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(starts).toHaveLength(648);
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(starts).toHaveLength(648);
     await vi.advanceTimersByTimeAsync(1);
     await Promise.all(later);
-    expect(starts).toHaveLength(490);
-    expect(starts.slice(480).every((at) => at === 60_000)).toBe(true);
+    expect(starts).toHaveLength(649);
+    expect(starts.at(-1)).toBe(90_000);
+  });
+
+  it("keeps a tenth of the minute for priority reads", async () => {
+    const limiter = createPacedJBCenterLimiter();
+    const send = vi.fn(async () => "ok");
+    await Promise.all(Array.from({ length: 432 }, () => limiter.run(send)));
+    const background = limiter.run(send);
+    const payer = limiter.run(send, { priority: true });
+    await expect(payer).resolves.toBe("ok");
+    expect(send).toHaveBeenCalledTimes(433);
+    await Promise.all(
+      Array.from({ length: 47 }, () => limiter.run(send, { priority: true })),
+    );
+    expect(send).toHaveBeenCalledTimes(480);
+    const blocked = vi.fn(async () => "late");
+    const lastPayer = limiter.run(blocked, { priority: true });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(blocked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(Promise.all([background, lastPayer])).resolves.toEqual([
+      "ok",
+      "late",
+    ]);
+  });
+
+  it("starts a priority read past 16 busy slots and a waiting background read", async () => {
+    const releases: (() => void)[] = [];
+    const busy = () => new Promise<void>((resolve) => releases.push(resolve));
+    const limiter = createPacedJBCenterLimiter();
+    const held = Array.from({ length: 16 }, () => limiter.run(busy));
+    const background = vi.fn(async () => "background");
+    const waiting = limiter.run(background);
+    const payer = vi.fn(async () => "payer");
+    await expect(limiter.run(payer, { priority: true })).resolves.toBe(
+      "payer",
+    );
+    expect(background).not.toHaveBeenCalled();
+    releases.forEach((release) => release());
+    await Promise.all(held);
+    await expect(waiting).resolves.toBe("background");
+  });
+
+  it("counts the minute in elapsed time, whatever the wall clock does", async () => {
+    const limiter = createPacedJBCenterLimiter();
+    const send = vi.fn(async () => "ok");
+    await Promise.all(Array.from({ length: 432 }, () => limiter.run(send)));
+    vi.setSystemTime(Date.now() + 3_600_000);
+    const forward = limiter.run(send);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(send).toHaveBeenCalledTimes(432);
+    vi.setSystemTime(Date.now() - 7_200_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(forward).resolves.toBe("ok");
   });
 
   it("does not spend the RPC network timeout waiting for the shared cooldown", async () => {
