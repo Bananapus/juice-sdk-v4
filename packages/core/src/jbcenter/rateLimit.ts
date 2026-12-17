@@ -83,9 +83,10 @@ const JBCENTER_FIRST_PARTY_SLOTS = 16;
 
 /**
  * First-party browser RPC admission: one queue shared by every chain. A page
- * load's reads start at once, up to 16 in flight, and at most 480 start in
- * any 60 seconds, the same minute's total the old 125 ms spacing allowed and
- * below Center's 600. That keeps one page under Center's limit; pages open in
+ * load's reads start at once, up to 16 in flight and 432 in any 60 seconds;
+ * priority reads go first and may use 4 more slots and the rest of the 480,
+ * the same minute's total the old 125 ms spacing allowed and below Center's
+ * 600. That keeps one page under Center's limit; pages open in
  * several tabs of one IP share Center's 600 and can still be refused, which
  * pauses each limiter for the Retry-After it reads.
  * Pass this as the provider's limiter so time spent queued or waiting out
@@ -122,8 +123,9 @@ export type JBCenterLimiterOptions = {
 /** Requests that share JB Center's rate limit. One limiter serves a whole page. */
 export type JBCenterLimiter = {
   /**
-   * `send`, once one of the limiter's slots is free: requests start in the
-   * order they came, at most `slots` at once. When Center refuses one with a
+   * `send`, once one of the limiter's slots is free: priority requests start
+   * first, then the rest, each in the order they came, at most `slots` at once
+   * and 4 more for priority requests. When Center refuses one with a
    * 429 that says how long to wait, nothing starts until that has passed, a
    * minute at most ({@link JBCENTER_MAX_RATE_LIMIT_PAUSE_MS}): every request in
    * the minute would be refused, and would count. A request whose `signal`
@@ -180,7 +182,11 @@ type Line = {
 /** Slots only priority requests may use, so a payer's read never waits behind a full page of background reads. */
 const PRIORITY_ROOM = 4;
 
-function line(room: number, admits: (priority: boolean) => boolean): Line {
+function line(
+  room: number,
+  admits: (priority: boolean) => boolean,
+  idle: () => void,
+): Line {
   let running = 0;
   /** What waits, in the order it joined, per kind. */
   const urgent = new Set<() => void>();
@@ -202,6 +208,7 @@ function line(room: number, admits: (priority: boolean) => boolean): Line {
 
   function resume() {
     for (let task = next(); task; task = next()) task();
+    if (urgent.size === 0 && waiting.size === 0) idle();
   }
 
   function join<T>(
@@ -224,6 +231,7 @@ function line(room: number, admits: (priority: boolean) => boolean): Line {
       }
       function leave() {
         queue.delete(start);
+        if (urgent.size === 0 && waiting.size === 0) idle();
         reject(signal!.reason);
       }
       signal?.addEventListener("abort", leave, { once: true });
@@ -303,6 +311,11 @@ export function createJBCenterLimiter({
   const queue = line(
     slots,
     (priority) => paused === undefined && withinBudget(priority),
+    // Nothing waits for the budget any more: its wake-up would only keep a process alive.
+    () => {
+      clearTimeout(refill);
+      refill = undefined;
+    },
   );
 
   /** Holds every slot for `ms`, or until a later end a refusal already set. */

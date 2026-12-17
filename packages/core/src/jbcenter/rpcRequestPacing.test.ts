@@ -93,7 +93,7 @@ describe("RPC request admission pacing", () => {
     await vi.advanceTimersByTimeAsync(1);
     await Promise.all(later);
     expect(starts).toHaveLength(649);
-    expect(starts.at(-1)).toBe(90_000);
+    expect(starts[starts.length - 1]).toBe(90_000);
   });
 
   it("keeps a tenth of the minute for priority reads", async () => {
@@ -132,6 +132,67 @@ describe("RPC request admission pacing", () => {
     releases.forEach((release) => release());
     await Promise.all(held);
     await expect(waiting).resolves.toBe("background");
+  });
+
+  it("leaves no timer behind once nothing waits for the budget", async () => {
+    const limiter = createJBCenterLimiter({ slots: 1, perMinute: 1 });
+    await limiter.run(async () => "first");
+    const controller = new AbortController();
+    const waiting = limiter.run(async () => "never", {
+      signal: controller.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    controller.abort(new Error("Cancelled"));
+    await expect(waiting).rejects.toThrow("Cancelled");
+    expect(vi.getTimerCount()).toBe(0);
+    const next = vi.fn(async () => "next");
+    const later = limiter.run(next);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(next).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(later).resolves.toBe("next");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("lets priority reads use only 4 slots past the cap", async () => {
+    const releases: (() => void)[] = [];
+    const busy = () => new Promise<void>((resolve) => releases.push(resolve));
+    const limiter = createPacedJBCenterLimiter();
+    const held = Array.from({ length: 16 }, () => limiter.run(busy));
+    const payers = Array.from({ length: 5 }, () =>
+      limiter.run(busy, { priority: true }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releases).toHaveLength(20);
+    releases[0]!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(releases).toHaveLength(21);
+    releases.slice(1).forEach((release) => release());
+    await Promise.all([...held, ...payers]);
+  });
+
+  it("sends a provider's priority reads ahead of a full page of background reads", async () => {
+    const releases: (() => void)[] = [];
+    const limiter = createPacedJBCenterLimiter();
+    const held = Array.from({ length: 16 }, () =>
+      limiter.run(() => new Promise<void>((resolve) => releases.push(resolve))),
+    );
+    const send: typeof fetch = async (_input, init) => {
+      const { id } = JSON.parse(String(init?.body)) as { id: number };
+      return Response.json({ jsonrpc: "2.0", id, result: "0x2a" });
+    };
+    const payer = createJBCenterRpcProvider(8453, {
+      fetch: send,
+      limiter,
+      priority: true,
+      timeoutMs: 15_000,
+    });
+    await expect(payer.request({ method: "eth_blockNumber" })).resolves.toBe(
+      "0x2a",
+    );
+    releases.forEach((release) => release());
+    await Promise.all(held);
   });
 
   it("counts the minute in elapsed time, whatever the wall clock does", async () => {

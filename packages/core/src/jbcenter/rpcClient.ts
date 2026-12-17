@@ -79,6 +79,11 @@ export type JBCenterRpcProviderOptions = {
    * made.
    */
   limiter?: JBCenterLimiter;
+  /**
+   * Every try asks the limiter as a priority read: a provider for the reads
+   * someone waits on, such as a payer's quote, sharing the page's limiter.
+   */
+  priority?: boolean;
 };
 
 /** A read pinned past the head of the node that answered it: JSON-RPC -32001. */
@@ -358,7 +363,7 @@ export class JBCenterRpcClient {
     }
     // The provider keeps its own copy, so the waits it checked are the waits it uses.
     const delays = [...given];
-    const { limiter } = options;
+    const { limiter, priority } = options;
     return {
       request: async <TResult = unknown>(
         request: {
@@ -383,7 +388,9 @@ export class JBCenterRpcClient {
           // A request whose signal has aborted is not sent.
           signal?.throwIfAborted();
           try {
-            return await (limiter ? limiter.run(ask, { signal }) : ask());
+            return await (limiter
+              ? limiter.run(ask, { signal, priority })
+              : ask());
           } catch (error) {
             if (attempt >= delays.length || !isBehindHead(error)) throw error;
             await pause(delays[attempt], signal, () => signal?.reason);
