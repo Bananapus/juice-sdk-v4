@@ -405,8 +405,10 @@ const budgets = {
     // Batched forwarder entries (several calls on one chain in one Relayr
     // bundle) measure 2,004,753 bytes packed and 25,492,204 bytes unpacked
     // before release notes.
+    // The JB Center limiter's per-minute budget and priority reads add no files
+    // and measure 25,506,953 bytes unpacked before release notes.
     packed: 2_008_000,
-    unpacked: 25_500_000,
+    unpacked: 25_520_000,
     entries: 1_979,
   },
   "@bananapus/nana-sdk-react": {
