@@ -195,6 +195,35 @@ describe("RPC request admission pacing", () => {
     await Promise.all(held);
   });
 
+  it("never lets a background read take budget a waiting priority read was refused", async () => {
+    const limiter = createJBCenterLimiter({ slots: 2, perMinute: 10 });
+    const send = vi.fn(async () => "ok");
+    await Promise.all(
+      Array.from({ length: 10 }, () => limiter.run(send, { priority: true })),
+    );
+    const order: string[] = [];
+    const waitingPayer = limiter.run(
+      async () => {
+        order.push("payer");
+      },
+      { priority: true },
+    );
+    const waitingBackground = limiter.run(async () => {
+      order.push("background");
+    });
+    // When the refill wakes the line, the clock crosses the boundary between the priority check and the background check.
+    const real = performance.now.bind(performance);
+    let calls = 0;
+    const spy = vi
+      .spyOn(performance, "now")
+      .mockImplementation(() => (calls++ % 2 === 0 ? 59_999 : 60_000));
+    await vi.advanceTimersByTimeAsync(60_000);
+    spy.mockImplementation(real);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await Promise.all([waitingPayer, waitingBackground]);
+    expect(order).toEqual(["payer", "background"]);
+  });
+
   it("counts the minute in elapsed time, whatever the wall clock does", async () => {
     const limiter = createPacedJBCenterLimiter();
     const send = vi.fn(async () => "ok");

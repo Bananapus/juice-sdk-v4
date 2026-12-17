@@ -193,7 +193,10 @@ function line(
   const waiting = new Set<() => void>();
 
   function next(): (() => void) | undefined {
-    if (urgent.size > 0 && running < room + PRIORITY_ROOM && admits(true)) {
+    if (urgent.size > 0) {
+      // A waiting priority request is never passed: room or budget that
+      // keeps it waiting keeps every background request waiting too.
+      if (running >= room + PRIORITY_ROOM || !admits(true)) return undefined;
       const [task] = urgent;
       urgent.delete(task);
       return task;
