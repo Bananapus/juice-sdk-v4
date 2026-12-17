@@ -1,5 +1,12 @@
 # juice-sdk-react
 
+## 78.0.0
+
+### Patch Changes
+
+- Updated dependencies [126ddd2]
+  - @bananapus/nana-sdk-core@6.14.0
+
 ## 77.0.0
 
 ### Patch Changes
