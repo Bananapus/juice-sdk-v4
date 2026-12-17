@@ -127,9 +127,7 @@ describe("RPC request admission pacing", () => {
     const background = vi.fn(async () => "background");
     const waiting = limiter.run(background);
     const payer = vi.fn(async () => "payer");
-    await expect(limiter.run(payer, { priority: true })).resolves.toBe(
-      "payer",
-    );
+    await expect(limiter.run(payer, { priority: true })).resolves.toBe("payer");
     expect(background).not.toHaveBeenCalled();
     releases.forEach((release) => release());
     await Promise.all(held);
