@@ -553,14 +553,17 @@ async function reviewSimulation(
       if (!isRevert(error)) {
         // A node need not say why a call it cannot fund failed: the balance
         // does. Only the first call's value counts: an earlier call can bring
-        // in the ETH a later one sends.
+        // in the ETH a later one sends. A call that waits for a block is left
+        // alone: the balance read may predate what funds it.
         const short = await Promise.resolve()
           .then(() =>
             shortfallLine(
               clientFor(chainId),
               chainId,
               fromOf(steps[0]),
-              funded?.(steps[0]) ? 0n : (sent[steps[0]].value ?? 0n),
+              funded?.(steps[0]) || blocks[steps[0]] !== undefined
+                ? 0n
+                : (sent[steps[0]].value ?? 0n),
               "This sends",
             ),
           )
@@ -713,13 +716,16 @@ export async function reviewPlan(
       throw new ReviewLineError(
         "Choose a Relayr funding chain in the same network family as these destinations.",
       );
-    // Before the fee bound, which can take seconds: a wallet with nothing to pay with signs nothing.
-    await requireRelayrFunds(
-      relayrPaymentChains(members.map((member) => member.chainId)),
-      members.reduce((sum, { value }) => sum + (value ?? 0n), 0n),
-      account,
-      deps.clientFor,
-    );
+    // Before the fee bound, which can take seconds: a wallet with nothing to
+    // pay with signs nothing. Only the round the plan opens with is held
+    // against today's balance: an earlier call can bring in a later round's ETH.
+    if (roundOf[0] === round)
+      await requireRelayrFunds(
+        relayrPaymentChains(members.map((member) => member.chainId)),
+        members.reduce((sum, { value }) => sum + (value ?? 0n), 0n),
+        account,
+        deps.clientFor,
+      );
     fees.set(round, {
       chainId,
       cap: await relayrFeeCap(
@@ -1827,20 +1833,23 @@ async function send(
               ...(blockNumber === undefined ? {} : { blockNumber }),
             };
             const { gas } = run[step];
+            // A node need not say why a call it cannot fund failed: the
+            // balance does, unless the call waits for a block the balance
+            // read may predate.
+            let short: ReviewLineError | null = null;
             const simulated = simulateStateChangingTransaction(client, {
               from: account,
               ...tx,
               gas,
             }).catch(async (error: unknown) => {
-              const short = isRevert(error)
-                ? null
-                : await shortfallLine(
-                    client,
-                    sending.chainId,
-                    account,
-                    sending.value ?? 0n,
-                    "This sends",
-                  );
+              if (!isRevert(error) && blockNumber === undefined)
+                short = await shortfallLine(
+                  client,
+                  sending.chainId,
+                  account,
+                  sending.value ?? 0n,
+                  "This sends",
+                );
               throw (
                 short ??
                 simulationFailure(
@@ -1857,9 +1866,9 @@ async function send(
                 : client
                     .estimateGas({ account, ...tx })
                     .catch(async (error: unknown) => {
-                      // The simulation's failure is the one that names the cause.
-                      await simulated;
-                      throw error;
+                      // A shortfall the simulation is still reading outranks this failure.
+                      await simulated.catch(() => undefined);
+                      throw short ?? error;
                     }),
               // A Safe app never proposes again a call its Safe already queued exactly.
               safe && hasSafeService(sending.chainId)

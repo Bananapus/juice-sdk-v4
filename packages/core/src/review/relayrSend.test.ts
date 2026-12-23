@@ -257,6 +257,34 @@ describe("a plan's funds", () => {
     expect(relayr.fetch).not.toHaveBeenCalled();
   });
 
+  it("holds only the round a plan opens with against today's balance", async () => {
+    const { deps, chain } = relayrSetup();
+    fakeRelayr(() => 1_000n);
+    (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
+      async () => 0n,
+    );
+    chain.state.ethCall = () => "0x";
+    const prompts = reviewUi();
+    // A direct call first can bring in the ETH the round is paid with.
+    await reviewPlan(
+      {
+        account: ACCOUNT,
+        calls: [
+          { chainId: 10, to: TERMINAL, data: CALL.data, gas: CALL.gas },
+          {
+            chainId: 10,
+            to: TERMINAL,
+            data: CALL.data,
+            gas: CALL.gas,
+            relayrRound: "a",
+          },
+        ],
+      },
+      deps,
+    );
+    expect(prompts).toHaveLength(1);
+  });
+
   it("refuses nothing when a balance cannot be read", async () => {
     const { deps, chain } = relayrSetup();
     fakeRelayr(() => 1_000n);

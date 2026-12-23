@@ -1287,13 +1287,19 @@ export async function simulateRelayrPayment(
         chainId !== undefined &&
         (await shortfallLine(
           {
-            getBalance: async ({ address }) =>
-              BigInt(
-                await client.request({
-                  method: "eth_getBalance",
-                  params: [address, "latest"],
-                }),
-              ),
+            getBalance: async ({ address }) => {
+              const balance: unknown = await client.request({
+                method: "eth_getBalance",
+                params: [address, "latest"],
+              });
+              // Anything but a quantity is no balance: it stays unknown.
+              if (
+                typeof balance !== "string" ||
+                !/^0x[0-9a-f]+$/i.test(balance)
+              )
+                throw new Error("unreadable balance");
+              return BigInt(balance);
+            },
             chain,
           },
           chainId,

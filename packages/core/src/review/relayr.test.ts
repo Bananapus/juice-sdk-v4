@@ -1777,8 +1777,9 @@ describe("Relayr payment contract checks", () => {
     );
     expect(error.cause).toBe(failure);
 
-    // Enough for the amount, or a balance that cannot be read: the check line stands.
-    for (const balance of [`0x${payment.amount.toString(16)}`, null]) {
+    // Enough for the amount, or a balance that cannot be read (refused, or
+    // answered with no quantity): the check line stands.
+    for (const balance of [`0x${payment.amount.toString(16)}`, null, "0x"]) {
       const unknown = await rejection(
         simulateRelayrPayment(
           asClient({
