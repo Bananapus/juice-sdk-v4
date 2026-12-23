@@ -244,13 +244,28 @@ describe("a plan's funds", () => {
     const { deps, chain } = relayrSetup();
     const relayr = fakeRelayr(() => 1_000n);
     const balance = vi.fn(async () => 5n);
-    (chain.client as unknown as Record<string, unknown>).getBalance = balance;
+    // Each payment chain answers for itself.
+    const funded = {
+      ...deps,
+      clientFor: (chainId: number) =>
+        Object.assign(Object.create(chain.client), {
+          chain: { id: chainId },
+          getBalance: balance,
+        }),
+    };
     const prompts = reviewUi();
-    await expect(plan(deps, 5n)).rejects.toThrow(
+    await expect(plan(funded, 5n)).rejects.toThrow(
       /^Not enough ETH\. This needs more than /,
     );
     balance.mockResolvedValue(0n);
-    await expect(plan(deps, 0n)).rejects.toThrow(
+    // One client answering for every chain says nothing about the others.
+    (chain.client as unknown as Record<string, unknown>).getBalance = balance;
+    chain.state.ethCall = () => "0x";
+    await plan(deps, 0n);
+    expect(prompts).toHaveLength(1);
+    prompts.length = 0;
+    relayr.fetch.mockClear();
+    await expect(plan(funded, 0n)).rejects.toThrow(
       /^No ETH to pay with\. Add ETH on /,
     );
     expect(prompts).toHaveLength(0);
@@ -258,11 +273,17 @@ describe("a plan's funds", () => {
   });
 
   it("holds only the round a plan opens with against today's balance", async () => {
-    const { deps, chain } = relayrSetup();
+    const { deps: base, chain } = relayrSetup();
     fakeRelayr(() => 1_000n);
-    (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
-      async () => 0n,
-    );
+    // Each payment chain answers for itself, and holds nothing.
+    const deps = {
+      ...base,
+      clientFor: (chainId: number) =>
+        Object.assign(Object.create(chain.client), {
+          chain: { id: chainId },
+          getBalance: async () => 0n,
+        }),
+    };
     chain.state.ethCall = () => "0x";
     const prompts = reviewUi();
     // A call that waits for a block may be funded by then.

@@ -146,6 +146,18 @@ describe("shortfallLine", () => {
     },
   });
 
+  it("reads nothing from another chain's client", async () => {
+    expect(
+      await shortfallLine(
+        { ...client(0n), chain: { id: 10, name: "OP Mainnet" } },
+        8453,
+        ACCOUNT,
+        ETH,
+        "This sends",
+      ),
+    ).toBeNull();
+  });
+
   it("writes both amounts exactly when rounding would make them read alike", async () => {
     const short = await shortfallLine(
       client(10n ** 16n),

@@ -21,7 +21,7 @@ function apart(a: bigint, b: bigint): [string, string] {
 
 type BalanceClient = {
   getBalance(args: { address: Address }): Promise<bigint>;
-  chain?: { name?: string };
+  chain?: { id?: number; name?: string };
 };
 
 /** The order chains are named in. */
@@ -47,6 +47,9 @@ async function balanceOn(
 ): Promise<{ balance: bigint; name: string } | null> {
   try {
     const client = clientFor(chainId);
+    // Another chain's client says nothing about this one.
+    if (client.chain?.id !== undefined && client.chain.id !== chainId)
+      return null;
     const balance = await client.getBalance({ address: account });
     return typeof balance === "bigint"
       ? { balance, name: chainNameOf(client, chainId) }
