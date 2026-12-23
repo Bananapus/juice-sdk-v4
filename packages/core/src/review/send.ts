@@ -498,6 +498,8 @@ async function reviewSimulation(
   clientFor: (chainId: number) => PublicClient,
   /** Steps whose value someone else pays: the sender's balance is topped up by it. */
   funded?: (index: number) => boolean,
+  /** The sender's own wallet pays now: a failure its balance explains is named. */
+  ownFunds = false,
 ): Promise<ReviewSimulation> {
   const chains = [...new Set(sent.map((call) => call.chainId))];
   const perChain = chains.map(async (chainId): Promise<ReviewSimulation> => {
@@ -553,16 +555,18 @@ async function reviewSimulation(
       if (!isRevert(error)) {
         // A node need not say why a call it cannot fund failed: the balance
         // does. Only the action's first call counts: an earlier call, on this
-        // chain or another, can bring in the ETH a later one sends. A call that waits for a block is left
-        // alone: the balance read may predate what funds it. So is a plan's
-        // call: it may be a request Relayr's payment funds from another chain.
+        // chain or another, can bring in the ETH a later one sends. A call
+        // that waits for a block is left alone: the balance read may predate
+        // what funds it. So is a plan's call, which Relayr's payment may fund
+        // from another chain, and a Safe app's, which its Safe may run once
+        // funded.
         const short = await Promise.resolve()
           .then(() =>
             shortfallLine(
               clientFor(chainId),
               chainId,
               fromOf(steps[0]),
-              funded || steps[0] !== 0 || blocks[steps[0]] !== undefined
+              !ownFunds || steps[0] !== 0 || blocks[steps[0]] !== undefined
                 ? 0n
                 : (sent[steps[0]].value ?? 0n),
               "This sends",
@@ -634,6 +638,7 @@ async function promptSimulated(
   clientFor: (chainId: number) => PublicClient,
   signal: AbortSignal | undefined,
   funded?: (index: number) => boolean,
+  ownFunds = false,
 ): Promise<void> {
   const simulation = reviewSimulation(
     fromOf,
@@ -642,6 +647,7 @@ async function promptSimulated(
     blocks,
     clientFor,
     funded,
+    ownFunds,
   );
   const enriched = Promise.all([
     enrichReviewModel(model, clientFor).catch(() => model),
@@ -1511,6 +1517,8 @@ async function send(
       blocks,
       clientFor,
       action.signal,
+      undefined,
+      !safe,
     );
   let signed: { signatures?: Hex[] } = {};
   if (prepared.length) {
