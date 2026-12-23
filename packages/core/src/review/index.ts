@@ -38,6 +38,7 @@ export {
 } from "./plan.js";
 export * from "./safeSend.js";
 export * from "./relayrSend.js";
+export { requireRelayrFunds, unaffordableRelayrPayments } from "./funding.js";
 export {
   signReviewed,
   type ReviewedForwardRequest,

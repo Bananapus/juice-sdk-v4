@@ -508,6 +508,73 @@ describe("sendReviewed", () => {
     ]);
   });
 
+  it("names the shortfall when the wallet holds less than a send's value, whatever the node said", async () => {
+    const { wallet, deps, chain } = setup();
+    // A gateway reports every failed call in the same words.
+    chain.state.ethCall = () => {
+      throw unreachable();
+    };
+    (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
+      async () => 2n,
+    );
+    const line =
+      /^Not enough ETH on OP Mainnet\. This sends .+ ETH and this wallet holds .+ ETH\.$/;
+    reviewUi(async (prompt) => {
+      const simulation = await prompt.simulation;
+      expect(simulation).toMatchObject({ status: "failed" });
+      expect(simulation.status === "failed" && simulation.message).toMatch(
+        line,
+      );
+      return prompt.confirmation;
+    });
+    // The review showed the shortfall: confirming it sends nothing.
+    await expect(
+      sendReviewed(action([payCall(6n)]), deps),
+    ).rejects.toMatchObject({
+      message: REVIEWED_SIMULATION_FAILED_LINE,
+      cause: expect.objectContaining({
+        message: expect.stringMatching(line),
+      }),
+    });
+
+    // An earlier call can bring in the ETH a later one sends: only the first
+    // call's value is held against the balance.
+    unregister.pop()!();
+    reviewUi(async (prompt) => {
+      expect(await prompt.simulation).toMatchObject({ status: "unavailable" });
+      return null;
+    });
+    await expect(
+      sendReviewed(action([payCall(0n), payCall(6n)]), deps),
+    ).rejects.toThrow();
+
+    // Funds that left after the review: the check before the wallet names it,
+    // though the gas estimate fails first and the balance arrives late.
+    unregister.pop()!();
+    chain.state.ethCall = () => "0x";
+    const estimateGas = vi.fn(async () => {
+      throw unreachable();
+    });
+    Object.assign(chain.client, {
+      estimateGas,
+      getBalance: vi.fn(
+        () => new Promise((resolve) => setTimeout(() => resolve(2n), 5)),
+      ),
+    });
+    reviewUi(async (prompt) => {
+      await prompt.simulation;
+      chain.state.ethCall = () => {
+        throw unreachable();
+      };
+      return prompt.confirmation;
+    });
+    await expect(sendReviewed(action([payCall(6n)]), deps)).rejects.toThrow(
+      line,
+    );
+    expect(estimateGas).toHaveBeenCalled();
+    expect(wallet.adapter.sendTransaction).not.toHaveBeenCalled();
+  });
+
   it("unavailable simulation warns, revert blocks", async () => {
     const { wallet, deps, chain } = setup();
     // The node is unreachable while the review is open, and back once confirmed.

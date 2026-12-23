@@ -188,13 +188,13 @@ describe("a plan's Relayr rounds", () => {
   it("simulates a relayed call's value as Relayr's, not the signer's", async () => {
     const { deps, chain } = relayrSetup();
     fakeRelayr(() => 1_000n);
-    // The signer holds 2 wei: its balance runs topped up by the call's value.
+    // The signer holds 6 wei: its balance runs topped up by the call's value.
     (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
-      async () => 2n,
+      async () => 6n,
     );
     chain.state.ethCall = (params) => {
       const override = params[2] as Record<string, { balance: Hex }>;
-      if (BigInt(override?.[ACCOUNT]?.balance ?? 0) === 7n) return "0x";
+      if (BigInt(override?.[ACCOUNT]?.balance ?? 0) === 11n) return "0x";
       throw Object.assign(new Error("reverted"), {
         code: 3,
         details: "insufficient funds for transfer",
@@ -218,6 +218,121 @@ describe("a plan's Relayr rounds", () => {
       deps,
     );
     await expect(prompts[0].simulation).resolves.toEqual({ status: "passed" });
+  });
+});
+
+describe("a plan's funds", () => {
+  const plan = (deps: Parameters<typeof reviewPlan>[1], value: bigint) =>
+    reviewPlan(
+      {
+        account: ACCOUNT,
+        calls: [
+          {
+            chainId: 10,
+            to: TERMINAL,
+            data: CALL.data,
+            gas: CALL.gas,
+            value,
+            relayrRound: "a",
+          },
+        ],
+      },
+      deps,
+    );
+
+  it("opens no review and asks Relayr nothing for a round no payment chain can pay for", async () => {
+    const { deps, chain } = relayrSetup();
+    const relayr = fakeRelayr(() => 1_000n);
+    const balance = vi.fn(async () => 5n);
+    // Each payment chain answers for itself.
+    const funded = {
+      ...deps,
+      clientFor: (chainId: number) =>
+        Object.assign(Object.create(chain.client), {
+          chain: { id: chainId },
+          getBalance: balance,
+        }),
+    };
+    const prompts = reviewUi();
+    await expect(plan(funded, 5n)).rejects.toThrow(
+      /^Not enough ETH\. This needs more than /,
+    );
+    balance.mockResolvedValue(0n);
+    // One client answering for every chain says nothing about the others.
+    (chain.client as unknown as Record<string, unknown>).getBalance = balance;
+    chain.state.ethCall = () => "0x";
+    await plan(deps, 0n);
+    expect(prompts).toHaveLength(1);
+    prompts.length = 0;
+    relayr.fetch.mockClear();
+    await expect(plan(funded, 0n)).rejects.toThrow(
+      /^No ETH to pay with\. Add ETH on /,
+    );
+    expect(prompts).toHaveLength(0);
+    expect(relayr.fetch).not.toHaveBeenCalled();
+  });
+
+  it("holds only the round a plan opens with against today's balance", async () => {
+    const { deps: base, chain } = relayrSetup();
+    fakeRelayr(() => 1_000n);
+    // Each payment chain answers for itself, and holds nothing.
+    const deps = {
+      ...base,
+      clientFor: (chainId: number) =>
+        Object.assign(Object.create(chain.client), {
+          chain: { id: chainId },
+          getBalance: async () => 0n,
+        }),
+    };
+    chain.state.ethCall = () => "0x";
+    const prompts = reviewUi();
+    // A call that waits for a block may be funded by then.
+    await reviewPlan(
+      {
+        account: ACCOUNT,
+        calls: [
+          {
+            chainId: 10,
+            to: TERMINAL,
+            data: CALL.data,
+            gas: CALL.gas,
+            relayrRound: "a",
+            simulationBlockNumber: 1n,
+          },
+        ],
+      },
+      deps,
+    );
+    // A direct call first can bring in the ETH the round is paid with.
+    await reviewPlan(
+      {
+        account: ACCOUNT,
+        calls: [
+          { chainId: 10, to: TERMINAL, data: CALL.data, gas: CALL.gas },
+          {
+            chainId: 10,
+            to: TERMINAL,
+            data: CALL.data,
+            gas: CALL.gas,
+            relayrRound: "a",
+          },
+        ],
+      },
+      deps,
+    );
+    expect(prompts).toHaveLength(2);
+  });
+
+  it("refuses nothing when a balance cannot be read", async () => {
+    const { deps, chain } = relayrSetup();
+    fakeRelayr(() => 1_000n);
+    (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
+      async () => Promise.reject(new Error("RPC request failed")),
+    );
+    chain.state.ethCall = () => "0x";
+    const prompts = reviewUi();
+    await plan(deps, 0n);
+    expect(prompts).toHaveLength(1);
   });
 });
 

@@ -27,6 +27,7 @@ import {
   type ReviewedWritePhase,
 } from "./contractWrite.js";
 import { JB_CHAINS } from "../constants.js";
+import { requireRelayrFunds, shortfallLine } from "./funding.js";
 import { gasWithHeadroom } from "./gas.js";
 import { FOLLOW_MS, followHeldWrite, RECEIPT_RETRY_MS } from "./heldWrite.js";
 import { TransactionReviewCancelledError } from "./reviewQueue.js";
@@ -507,6 +508,8 @@ async function reviewSimulation(
   clientFor: (chainId: number) => PublicClient,
   /** Steps whose value someone else pays: the sender's balance is topped up by it. */
   funded?: (index: number) => boolean,
+  /** The sender's own wallet pays now: a failure its balance explains is named. */
+  ownFunds = false,
 ): Promise<ReviewSimulation> {
   const chains = [...new Set(sent.map((call) => call.chainId))];
   const perChain = chains.map(async (chainId): Promise<ReviewSimulation> => {
@@ -559,8 +562,34 @@ async function reviewSimulation(
       }
       return { status: "passed" };
     } catch (error) {
-      if (!isRevert(error))
-        return { status: "unavailable", message: SIMULATION_UNAVAILABLE };
+      if (!isRevert(error)) {
+        // A node need not say why a call it cannot fund failed: the balance
+        // does. Only the action's first call counts: an earlier call, on this
+        // chain or another, can bring in the ETH a later one sends. A call
+        // that waits for a block is left alone: the balance read may predate
+        // what funds it. So is a plan's call, which Relayr's payment may fund
+        // from another chain, and a Safe app's, which its Safe may run once
+        // funded.
+        const short = await Promise.resolve()
+          .then(() =>
+            shortfallLine(
+              clientFor(chainId),
+              chainId,
+              fromOf(steps[0]),
+              !ownFunds || steps[0] !== 0 || blocks[steps[0]] !== undefined
+                ? 0n
+                : (sent[steps[0]].value ?? 0n),
+              "This sends",
+            ),
+          )
+          .catch(() => null);
+        if (!short)
+          return { status: "unavailable", message: SIMULATION_UNAVAILABLE };
+        return failedSimulation(
+          { status: "failed", message: short.message, explained: true },
+          short,
+        );
+      }
       const reason = revertReason(error);
       // A sequence's failure is the SDK's line naming its call.
       const failure =
@@ -619,6 +648,7 @@ async function promptSimulated(
   clientFor: (chainId: number) => PublicClient,
   signal: AbortSignal | undefined,
   funded?: (index: number) => boolean,
+  ownFunds = false,
 ): Promise<void> {
   const simulation = reviewSimulation(
     fromOf,
@@ -627,6 +657,7 @@ async function promptSimulated(
     blocks,
     clientFor,
     funded,
+    ownFunds,
   );
   const enriched = Promise.all([
     enrichReviewModel(model, clientFor).catch(() => model),
@@ -701,6 +732,23 @@ export async function reviewPlan(
     )
       throw new ReviewLineError(
         "Choose a Relayr funding chain in the same network family as these destinations.",
+      );
+    // Before the fee bound, which can take seconds: a wallet with nothing to
+    // pay with signs nothing. Only the round the plan opens with is held
+    // against today's balance: an earlier call can bring in a later round's
+    // ETH, and a round that waits for a block may be funded by then.
+    if (
+      roundOf[0] === round &&
+      calls.every(
+        (call, index) =>
+          roundOf[index] !== round || call.simulationBlockNumber === undefined,
+      )
+    )
+      await requireRelayrFunds(
+        relayrPaymentChains(members.map((member) => member.chainId)),
+        members.reduce((sum, { value }) => sum + (value ?? 0n), 0n),
+        account,
+        deps.clientFor,
       );
     fees.set(round, {
       chainId,
@@ -1479,6 +1527,8 @@ async function send(
       blocks,
       clientFor,
       action.signal,
+      undefined,
+      !safe,
     );
   let signed: { signatures?: Hex[] } = {};
   if (prepared.length) {
@@ -1836,7 +1886,24 @@ async function send(
                     adopting(snapshots[step].shown),
                   )
                 : null,
-            ]);
+            ]).catch(async (error: unknown) => {
+              // A node need not say why a call it cannot fund failed: the
+              // balance does, whichever check failed first. A revert keeps
+              // its own reason, a Safe app's failure may be its queue's, and
+              // a call that waits for a block is left alone: the balance read
+              // may predate what funds it.
+              throw (
+                (isRevert(error) || safe || blockNumber !== undefined
+                  ? null
+                  : await shortfallLine(
+                      client,
+                      sending.chainId,
+                      account,
+                      sending.value ?? 0n,
+                      "This sends",
+                    )) ?? error
+              );
+            });
             queued = found;
             return {
               ...sending,

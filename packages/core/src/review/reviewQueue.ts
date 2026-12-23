@@ -15,6 +15,8 @@ export type FundingChainOption = {
   chainId: number;
   /** The chain and its quoted cost, from `fundingChainLabel`. */
   label: string;
+  /** The wallet is known to hold less than this chain's cost (`unaffordableRelayrPayments`): shown, never chosen. */
+  unaffordable?: boolean;
 };
 
 type FundingChainSelectionHandler = (
@@ -52,7 +54,8 @@ export function registerFundingChainSelectionHandler(
 
 /**
  * Asks where to pay a relay fee. The connected chain is preselected when it is
- * quoted, and so is a lone quote; otherwise the person picks. The exact payment
+ * quoted and the wallet can pay there, and so is the only chain it can pay on;
+ * otherwise the person picks. The exact payment
  * still gets its own review.
  */
 export async function requireFundingChainSelection(
@@ -82,11 +85,13 @@ export async function requireFundingChainSelection(
       "Funding chain selection is unavailable. Reload the page before continuing.",
     );
   }
+  const payable = snapshot.filter((option) => !option.unaffordable);
   const initialChainId =
-    preferredChainId !== undefined && chainIds.has(preferredChainId)
+    preferredChainId !== undefined &&
+    payable.some((option) => option.chainId === preferredChainId)
       ? preferredChainId
-      : snapshot.length === 1
-        ? snapshot[0].chainId
+      : payable.length === 1
+        ? payable[0].chainId
         : null;
   const selected = await handler(snapshot, initialChainId);
   if (selected === null) {
@@ -97,6 +102,11 @@ export async function requireFundingChainSelection(
   if (!chainIds.has(selected)) {
     throw new ReviewLineError(
       "The selected funding chain is not available in this quote.",
+    );
+  }
+  if (!payable.some((option) => option.chainId === selected)) {
+    throw new ReviewLineError(
+      "This wallet does not hold enough ETH on that chain. Choose another.",
     );
   }
   return selected;

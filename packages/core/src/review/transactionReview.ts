@@ -1,6 +1,9 @@
 "use client";
 
-import { formatEther, type Abi, type Address, type Hex } from "viem";
+import type { Abi, Address, Hex } from "viem";
+import { ethAmount } from "./funding.js";
+
+export { ethAmount };
 import type { PrettyStep } from "./decode.js";
 import type { ReviewContextRow, ReviewModel } from "./model.js";
 
@@ -80,11 +83,7 @@ export function fundingChainLabel(
   chainName: string,
   amountWei: bigint,
 ): string {
-  const exact = formatEther(amountWei);
-  const shown = new Intl.NumberFormat("en-US", {
-    maximumSignificantDigits: 3,
-  }).format(Number(exact));
-  return `${chainName} (${shown === exact ? "" : "~"}${shown} ETH)`;
+  return `${chainName} (${ethAmount(amountWei)})`;
 }
 
 /**
