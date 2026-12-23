@@ -26,7 +26,8 @@ import {
   submitReviewedContractWrite,
   type ReviewedWritePhase,
 } from "./contractWrite.js";
-import { chainNameOf, requireRelayrFunds, shortfallLine } from "./funding.js";
+import { JB_CHAINS } from "../constants.js";
+import { requireRelayrFunds, shortfallLine } from "./funding.js";
 import { gasWithHeadroom } from "./gas.js";
 import { FOLLOW_MS, followHeldWrite, RECEIPT_RETRY_MS } from "./heldWrite.js";
 import { TransactionReviewCancelledError } from "./reviewQueue.js";
@@ -438,6 +439,15 @@ function sameCall(a: SentCall, b: SentCall): boolean {
     a.data.toLowerCase() === b.data.toLowerCase() &&
     a.value === b.value &&
     a.gas === b.gas
+  );
+}
+
+/** The chain's name in a line the person reads, never only its id when core knows it. */
+function chainNameOf(client: PublicClient, chainId: number): string {
+  return (
+    client.chain?.name ??
+    JB_CHAINS[chainId as keyof typeof JB_CHAINS]?.name ??
+    `chain ${chainId}`
   );
 }
 

@@ -1,8 +1,5 @@
-import type { Address } from "viem";
-import { JB_CHAINS } from "../constants.js";
+import { formatEther, type Address } from "viem";
 import { ReviewLineError } from "./lineError.js";
-import { ethAmount } from "./transactionReview.js";
-import { formatEther } from "viem";
 
 /**
  * Whether a wallet holds the ETH an action needs, read from its balance. A
@@ -10,6 +7,15 @@ import { formatEther } from "viem";
  * every failed call in the same words. A balance that cannot be read is
  * unknown, never zero, so it refuses nothing.
  */
+
+/** "0.0105 ETH", or "~0.0439 ETH" when rounded to three significant digits. */
+export function ethAmount(wei: bigint): string {
+  const exact = formatEther(wei);
+  const shown = new Intl.NumberFormat("en-US", {
+    maximumSignificantDigits: 3,
+  }).format(Number(exact));
+  return `${shown === exact ? "" : "~"}${shown} ETH`;
+}
 
 /** Two amounts to tell apart: rounded as elsewhere, or exact when rounding makes them read alike. */
 function apart(a: bigint, b: bigint): [string, string] {
@@ -27,16 +33,15 @@ type BalanceClient = {
 /** The order chains are named in. */
 const CHAIN_ORDER = [1, 8453, 42161, 10, 11155111, 84532, 421614, 11155420];
 
-/** The chain's name in a line the person reads, never only its id when core knows it. */
-export function chainNameOf(
+/**
+ * The chain's name as its client gives it. This module stays free of core's
+ * chain table: the Relayr rules load it on pages that load nothing else.
+ */
+function chainNameOf(
   client: { chain?: { name?: string } } | undefined,
   chainId: number,
 ): string {
-  return (
-    client?.chain?.name ??
-    JB_CHAINS[chainId as keyof typeof JB_CHAINS]?.name ??
-    `chain ${chainId}`
-  );
+  return client?.chain?.name ?? `chain ${chainId}`;
 }
 
 /** `account`'s ETH on `chainId`, or null when it cannot be read. */

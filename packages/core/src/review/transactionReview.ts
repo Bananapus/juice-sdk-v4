@@ -1,6 +1,9 @@
 "use client";
 
-import { formatEther, type Abi, type Address, type Hex } from "viem";
+import type { Abi, Address, Hex } from "viem";
+import { ethAmount } from "./funding.js";
+
+export { ethAmount };
 import type { PrettyStep } from "./decode.js";
 import type { ReviewContextRow, ReviewModel } from "./model.js";
 
@@ -74,15 +77,6 @@ export type TransactionReviewRequest = {
   /** The site's summary rows, shown first. Display only: never part of a call. */
   context?: readonly ReviewContextRow[];
 };
-
-/** "0.0105 ETH", or "~0.0439 ETH" when rounded to three significant digits. */
-export function ethAmount(wei: bigint): string {
-  const exact = formatEther(wei);
-  const shown = new Intl.NumberFormat("en-US", {
-    maximumSignificantDigits: 3,
-  }).format(Number(exact));
-  return `${shown === exact ? "" : "~"}${shown} ETH`;
-}
 
 /** "Base (~0.000123 ETH)": a chain and the relay fee quoted on it. */
 export function fundingChainLabel(
