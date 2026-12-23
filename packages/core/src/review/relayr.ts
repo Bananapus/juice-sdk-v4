@@ -1280,22 +1280,27 @@ export async function simulateRelayrPayment(
           cause,
         );
       // A node need not say why a payment it cannot fund failed: the balance does.
-      const short = await shortfallLine(
-        {
-          getBalance: async ({ address }) =>
-            BigInt(
-              await client.request({
-                method: "eth_getBalance",
-                params: [address, "latest"],
-              }),
-            ),
-          chain: (client as { chain?: { name?: string } }).chain,
-        },
-        payment.chainId ?? 0,
-        from,
-        payment.amount,
-        "The payment is",
-      );
+      const chain = (client as { chain?: { id?: number; name?: string } })
+        .chain;
+      const chainId = payment.chainId ?? chain?.id;
+      const short =
+        chainId !== undefined &&
+        (await shortfallLine(
+          {
+            getBalance: async ({ address }) =>
+              BigInt(
+                await client.request({
+                  method: "eth_getBalance",
+                  params: [address, "latest"],
+                }),
+              ),
+            chain,
+          },
+          chainId,
+          from,
+          payment.amount,
+          "The payment is",
+        ));
       if (short) throw withCause(short, cause);
     }
     throw withCause(new ReviewLineError(PAYMENT_CHECK_FAILED_LINE), cause);

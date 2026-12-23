@@ -551,15 +551,20 @@ async function reviewSimulation(
       return { status: "passed" };
     } catch (error) {
       if (!isRevert(error)) {
-        // A node need not say why a call it cannot fund failed: the balance does.
-        const short = await shortfallLine(
-          clientFor(chainId),
-          chainId,
-          fromOf(steps[0]),
-          steps.reduce((sum, index) => sum + (sent[index].value ?? 0n), 0n) -
-            paid,
-          "This sends",
-        ).catch(() => null);
+        // A node need not say why a call it cannot fund failed: the balance
+        // does. Only the first call's value counts: an earlier call can bring
+        // in the ETH a later one sends.
+        const short = await Promise.resolve()
+          .then(() =>
+            shortfallLine(
+              clientFor(chainId),
+              chainId,
+              fromOf(steps[0]),
+              funded?.(steps[0]) ? 0n : (sent[steps[0]].value ?? 0n),
+              "This sends",
+            ),
+          )
+          .catch(() => null);
         if (!short)
           return { status: "unavailable", message: SIMULATION_UNAVAILABLE };
         return failedSimulation(
@@ -1822,33 +1827,40 @@ async function send(
               ...(blockNumber === undefined ? {} : { blockNumber }),
             };
             const { gas } = run[step];
+            const simulated = simulateStateChangingTransaction(client, {
+              from: account,
+              ...tx,
+              gas,
+            }).catch(async (error: unknown) => {
+              const short = isRevert(error)
+                ? null
+                : await shortfallLine(
+                    client,
+                    sending.chainId,
+                    account,
+                    sending.value ?? 0n,
+                    "This sends",
+                  );
+              throw (
+                short ??
+                simulationFailure(
+                  `${labelOf(call, at)} cannot run on ${chainNameOf(client, sending.chainId)}: ${revertDetail(error)}`,
+                  error,
+                )
+              );
+            });
             const [, estimate, found] = await Promise.all([
-              simulateStateChangingTransaction(client, {
-                from: account,
-                ...tx,
-                gas,
-              }).catch(async (error: unknown) => {
-                const short = isRevert(error)
-                  ? null
-                  : await shortfallLine(
-                      client,
-                      sending.chainId,
-                      account,
-                      sending.value ?? 0n,
-                      "This sends",
-                    );
-                throw (
-                  short ??
-                  simulationFailure(
-                    `${labelOf(call, at)} cannot run on ${chainNameOf(client, sending.chainId)}: ${revertDetail(error)}`,
-                    error,
-                  )
-                );
-              }),
+              simulated,
               // A Safe app signs the sent gas as safeTxGas; 0 makes a failed call revert.
               safe || gas !== undefined
                 ? undefined
-                : client.estimateGas({ account, ...tx }),
+                : client
+                    .estimateGas({ account, ...tx })
+                    .catch(async (error: unknown) => {
+                      // The simulation's failure is the one that names the cause.
+                      await simulated;
+                      throw error;
+                    }),
               // A Safe app never proposes again a call its Safe already queued exactly.
               safe && hasSafeService(sending.chainId)
                 ? findPendingSafeAppProposal(

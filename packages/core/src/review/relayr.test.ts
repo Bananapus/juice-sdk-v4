@@ -1752,18 +1752,25 @@ describe("Relayr payment contract checks", () => {
     const error = await rejection(
       simulateRelayrPayment(asClient({ request }), { from: ACCOUNT, payment }),
     );
-    // A payment given without its chain is still refused for its shortfall.
+    // A payment given without its chain is named by the client's chain, and
+    // with neither no chain is named.
     const { chainId: _, ...unplaced } = payment;
     expect(
       (
         await rejection(
-          simulateRelayrPayment(asClient({ request }), {
-            from: ACCOUNT,
-            payment: unplaced,
-          }),
+          simulateRelayrPayment(
+            asClient({ request, chain: { id: 10, name: "OP Mainnet" } }),
+            { from: ACCOUNT, payment: unplaced },
+          ),
         )
       ).message,
-    ).toMatch(/^Not enough ETH on /);
+    ).toMatch(/^Not enough ETH on OP Mainnet\. /);
+    await expect(
+      simulateRelayrPayment(asClient({ request }), {
+        from: ACCOUNT,
+        payment: unplaced,
+      }),
+    ).rejects.toThrow(/^Could not verify the network fee payment\./);
     expect(error).toBeInstanceOf(ReviewLineError);
     expect(error.message).toMatch(
       /^Not enough ETH on .+\. The payment is .+ ETH and this wallet holds .+ ETH\.$/,

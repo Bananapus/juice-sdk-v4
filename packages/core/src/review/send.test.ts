@@ -537,9 +537,30 @@ describe("sendReviewed", () => {
       }),
     });
 
-    // Funds that left after the review: the check before the wallet names it.
+    // An earlier call can bring in the ETH a later one sends: only the first
+    // call's value is held against the balance.
+    unregister.pop()!();
+    reviewUi(async (prompt) => {
+      expect(await prompt.simulation).toMatchObject({ status: "unavailable" });
+      return null;
+    });
+    await expect(
+      sendReviewed(action([payCall(0n), payCall(6n)]), deps),
+    ).rejects.toThrow();
+
+    // Funds that left after the review: the check before the wallet names it,
+    // though the gas estimate fails first and the balance arrives late.
     unregister.pop()!();
     chain.state.ethCall = () => "0x";
+    const estimateGas = vi.fn(async () => {
+      throw unreachable();
+    });
+    Object.assign(chain.client, {
+      estimateGas,
+      getBalance: vi.fn(
+        () => new Promise((resolve) => setTimeout(() => resolve(2n), 5)),
+      ),
+    });
     reviewUi(async (prompt) => {
       await prompt.simulation;
       chain.state.ethCall = () => {
@@ -550,6 +571,7 @@ describe("sendReviewed", () => {
     await expect(sendReviewed(action([payCall(6n)]), deps)).rejects.toThrow(
       line,
     );
+    expect(estimateGas).toHaveBeenCalled();
     expect(wallet.adapter.sendTransaction).not.toHaveBeenCalled();
   });
 
