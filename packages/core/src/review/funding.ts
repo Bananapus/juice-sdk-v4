@@ -14,7 +14,7 @@ import { formatEther } from "viem";
 /** Two amounts to tell apart: rounded as elsewhere, or exact when rounding makes them read alike. */
 function apart(a: bigint, b: bigint): [string, string] {
   const rounded: [string, string] = [ethAmount(a), ethAmount(b)];
-  return a === b || rounded[0] !== rounded[1]
+  return a === b || rounded[0].replace("~", "") !== rounded[1].replace("~", "")
     ? rounded
     : [`${formatEther(a)} ETH`, `${formatEther(b)} ETH`];
 }

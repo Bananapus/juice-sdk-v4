@@ -148,14 +148,14 @@ describe("shortfallLine", () => {
 
   it("writes both amounts exactly when rounding would make them read alike", async () => {
     const short = await shortfallLine(
-      client(10_041n * 10n ** 12n),
+      client(10n ** 16n),
       8453,
       ACCOUNT,
-      10_042n * 10n ** 12n,
+      10_001n * 10n ** 12n,
       "The payment is",
     );
     expect(short?.message).toBe(
-      "Not enough ETH on Base. The payment is 0.010042 ETH and this wallet holds 0.010041 ETH.",
+      "Not enough ETH on Base. The payment is 0.010001 ETH and this wallet holds 0.01 ETH.",
     );
   });
 

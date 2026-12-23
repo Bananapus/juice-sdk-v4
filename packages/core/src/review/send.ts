@@ -554,14 +554,15 @@ async function reviewSimulation(
         // A node need not say why a call it cannot fund failed: the balance
         // does. Only the first call's value counts: an earlier call can bring
         // in the ETH a later one sends. A call that waits for a block is left
-        // alone: the balance read may predate what funds it.
+        // alone: the balance read may predate what funds it. So is a plan's
+        // call: it may be a request Relayr's payment funds from another chain.
         const short = await Promise.resolve()
           .then(() =>
             shortfallLine(
               clientFor(chainId),
               chainId,
               fromOf(steps[0]),
-              funded?.(steps[0]) || blocks[steps[0]] !== undefined
+              funded || blocks[steps[0]] !== undefined
                 ? 0n
                 : (sent[steps[0]].value ?? 0n),
               "This sends",
@@ -719,10 +720,13 @@ export async function reviewPlan(
     // Before the fee bound, which can take seconds: a wallet with nothing to
     // pay with signs nothing. Only the round the plan opens with is held
     // against today's balance: an earlier call can bring in a later round's
-    // ETH, and a call that waits for a block may be funded by then.
+    // ETH, and a round that waits for a block may be funded by then.
     if (
       roundOf[0] === round &&
-      calls.every((call) => call.simulationBlockNumber === undefined)
+      calls.every(
+        (call, index) =>
+          roundOf[index] !== round || call.simulationBlockNumber === undefined,
+      )
     )
       await requireRelayrFunds(
         relayrPaymentChains(members.map((member) => member.chainId)),
