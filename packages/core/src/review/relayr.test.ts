@@ -1,3 +1,4 @@
+import { ReviewLineError } from "./lineError.js";
 import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -1660,6 +1661,19 @@ describe("Relayr payment contract checks", () => {
 
   it.each([
     [
+      "a revert from outside viem, by its message",
+      Object.assign(new Error("execution reverted: Expired"), { code: 3 }),
+      "The Relayr payment would fail: execution reverted: Expired",
+    ],
+    [
+      "a viem revert with no node text",
+      Object.assign(new Error("Reverted. URL: https://rpc.invalid/key"), {
+        code: 3,
+        shortMessage: "Reverted.",
+      }),
+      "The Relayr payment would fail: the node refused the call",
+    ],
+    [
       "a node's revert text",
       Object.assign(
         new Error("RPC Request failed. URL: https://rpc.invalid/key"),
@@ -1677,7 +1691,7 @@ describe("Relayr payment contract checks", () => {
         details: " ",
         cause: { details: "insufficient funds for gas * price + value" },
       }),
-      "Insufficient funds for the network fee payment.",
+      "Could not verify the network fee payment. No payment was sent. Try checking again.",
     ],
     [
       "a viem error without the node's text",
@@ -1722,6 +1736,57 @@ describe("Relayr payment contract checks", () => {
     expect(error.message).toBe(message);
     expect(error.cause).toBe(failure);
     expect(JSON.stringify(error)).not.toContain("rpc.invalid");
+  });
+
+  it("names the shortfall when the wallet holds less than the payment, whatever the node said", async () => {
+    // A gateway reports every failed call in the same words.
+    const failure = Object.assign(new Error("RPC request failed"), {
+      code: -32003,
+    });
+    const payment = reviewedPayment();
+    const request = vi.fn(async ({ method }: { method: string }) => {
+      if (method === "eth_getBalance")
+        return `0x${(payment.amount - 1n).toString(16)}`;
+      throw failure;
+    });
+    const error = await rejection(
+      simulateRelayrPayment(asClient({ request }), { from: ACCOUNT, payment }),
+    );
+    // A payment given without its chain is still refused for its shortfall.
+    const { chainId: _, ...unplaced } = payment;
+    expect(
+      (
+        await rejection(
+          simulateRelayrPayment(asClient({ request }), {
+            from: ACCOUNT,
+            payment: unplaced,
+          }),
+        )
+      ).message,
+    ).toMatch(/^Not enough ETH on /);
+    expect(error).toBeInstanceOf(ReviewLineError);
+    expect(error.message).toMatch(
+      /^Not enough ETH on .+\. The payment is .+ ETH and this wallet holds .+ ETH\.$/,
+    );
+    expect(error.cause).toBe(failure);
+
+    // Enough for the amount, or a balance that cannot be read: the check line stands.
+    for (const balance of [`0x${payment.amount.toString(16)}`, null]) {
+      const unknown = await rejection(
+        simulateRelayrPayment(
+          asClient({
+            request: vi.fn(async ({ method }: { method: string }) => {
+              if (method === "eth_getBalance" && balance) return balance;
+              throw failure;
+            }),
+          }),
+          { from: ACCOUNT, payment },
+        ),
+      );
+      expect(unknown.message).toBe(
+        "Could not verify the network fee payment. No payment was sent. Try checking again.",
+      );
+    }
   });
 });
 

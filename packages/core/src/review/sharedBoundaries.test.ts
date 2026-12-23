@@ -37,6 +37,27 @@ describe("funding chain selection", () => {
     ).rejects.toThrow("No valid funding chain");
   });
 
+  it("never preselects or accepts a chain the wallet cannot pay on", async () => {
+    const short = [{ ...options[0], unaffordable: true }, options[1]];
+    const choose =
+      vi.fn<
+        (
+          choices: readonly { chainId: number }[],
+          initial: number | null,
+        ) => Promise<number | null>
+      >();
+    const unregister = registerFundingChainSelectionHandler(choose);
+    // The connected chain cannot pay: the only one that can is preselected.
+    choose.mockResolvedValueOnce(8453);
+    await expect(requireFundingChainSelection(short, 10)).resolves.toBe(8453);
+    expect(choose.mock.calls[0]).toEqual([short, 8453]);
+    choose.mockResolvedValueOnce(10);
+    await expect(requireFundingChainSelection(short, 10)).rejects.toThrow(
+      "does not hold enough ETH on that chain",
+    );
+    unregister();
+  });
+
   it("requires a mounted chooser and an explicit choice among the quoted chains", async () => {
     await expect(requireFundingChainSelection(options)).rejects.toThrow(
       "selection is unavailable",

@@ -75,16 +75,21 @@ export type TransactionReviewRequest = {
   context?: readonly ReviewContextRow[];
 };
 
+/** "0.0105 ETH", or "~0.0439 ETH" when rounded to three significant digits. */
+export function ethAmount(wei: bigint): string {
+  const exact = formatEther(wei);
+  const shown = new Intl.NumberFormat("en-US", {
+    maximumSignificantDigits: 3,
+  }).format(Number(exact));
+  return `${shown === exact ? "" : "~"}${shown} ETH`;
+}
+
 /** "Base (~0.000123 ETH)": a chain and the relay fee quoted on it. */
 export function fundingChainLabel(
   chainName: string,
   amountWei: bigint,
 ): string {
-  const exact = formatEther(amountWei);
-  const shown = new Intl.NumberFormat("en-US", {
-    maximumSignificantDigits: 3,
-  }).format(Number(exact));
-  return `${chainName} (${shown === exact ? "" : "~"}${shown} ETH)`;
+  return `${chainName} (${ethAmount(amountWei)})`;
 }
 
 /**

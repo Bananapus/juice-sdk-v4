@@ -508,6 +508,51 @@ describe("sendReviewed", () => {
     ]);
   });
 
+  it("names the shortfall when the wallet holds less than a send's value, whatever the node said", async () => {
+    const { wallet, deps, chain } = setup();
+    // A gateway reports every failed call in the same words.
+    chain.state.ethCall = () => {
+      throw unreachable();
+    };
+    (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
+      async () => 2n,
+    );
+    const line =
+      /^Not enough ETH on OP Mainnet\. This sends .+ ETH and this wallet holds .+ ETH\.$/;
+    reviewUi(async (prompt) => {
+      const simulation = await prompt.simulation;
+      expect(simulation).toMatchObject({ status: "failed" });
+      expect(simulation.status === "failed" && simulation.message).toMatch(
+        line,
+      );
+      return prompt.confirmation;
+    });
+    // The review showed the shortfall: confirming it sends nothing.
+    await expect(
+      sendReviewed(action([payCall(6n)]), deps),
+    ).rejects.toMatchObject({
+      message: REVIEWED_SIMULATION_FAILED_LINE,
+      cause: expect.objectContaining({
+        message: expect.stringMatching(line),
+      }),
+    });
+
+    // Funds that left after the review: the check before the wallet names it.
+    unregister.pop()!();
+    chain.state.ethCall = () => "0x";
+    reviewUi(async (prompt) => {
+      await prompt.simulation;
+      chain.state.ethCall = () => {
+        throw unreachable();
+      };
+      return prompt.confirmation;
+    });
+    await expect(sendReviewed(action([payCall(6n)]), deps)).rejects.toThrow(
+      line,
+    );
+    expect(wallet.adapter.sendTransaction).not.toHaveBeenCalled();
+  });
+
   it("unavailable simulation warns, revert blocks", async () => {
     const { wallet, deps, chain } = setup();
     // The node is unreachable while the review is open, and back once confirmed.

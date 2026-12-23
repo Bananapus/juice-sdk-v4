@@ -407,9 +407,12 @@ const budgets = {
     // before release notes.
     // The JB Center limiter's per-minute budget and priority reads add no files
     // and measure 25,506,953 bytes unpacked before release notes.
-    packed: 2_008_000,
-    unpacked: 25_520_000,
-    entries: 1_979,
+    // The funding checks (review/funding, one module in eight built files)
+    // measure 2,010,965 bytes packed, 25,538,969 bytes unpacked and 1,987
+    // entries before release notes.
+    packed: 2_014_000,
+    unpacked: 25_552_000,
+    entries: 1_987,
   },
   "@bananapus/nana-sdk-react": {
     directory: "packages/react",

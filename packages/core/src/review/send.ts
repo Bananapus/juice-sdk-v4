@@ -26,7 +26,7 @@ import {
   submitReviewedContractWrite,
   type ReviewedWritePhase,
 } from "./contractWrite.js";
-import { JB_CHAINS } from "../constants.js";
+import { chainNameOf, requireRelayrFunds, shortfallLine } from "./funding.js";
 import { gasWithHeadroom } from "./gas.js";
 import { FOLLOW_MS, followHeldWrite, RECEIPT_RETRY_MS } from "./heldWrite.js";
 import { TransactionReviewCancelledError } from "./reviewQueue.js";
@@ -441,15 +441,6 @@ function sameCall(a: SentCall, b: SentCall): boolean {
   );
 }
 
-/** The chain's name in a line the person reads, never only its id when core knows it. */
-function chainNameOf(client: PublicClient, chainId: number): string {
-  return (
-    client.chain?.name ??
-    JB_CHAINS[chainId as keyof typeof JB_CHAINS]?.name ??
-    `chain ${chainId}`
-  );
-}
-
 /** A call as the review shows it, from `from` (none: Relayr's own account runs it). */
 function shownCall(
   { sent: { gas, ...sent }, shown }: ReturnType<typeof exact>,
@@ -559,8 +550,23 @@ async function reviewSimulation(
       }
       return { status: "passed" };
     } catch (error) {
-      if (!isRevert(error))
-        return { status: "unavailable", message: SIMULATION_UNAVAILABLE };
+      if (!isRevert(error)) {
+        // A node need not say why a call it cannot fund failed: the balance does.
+        const short = await shortfallLine(
+          clientFor(chainId),
+          chainId,
+          fromOf(steps[0]),
+          steps.reduce((sum, index) => sum + (sent[index].value ?? 0n), 0n) -
+            paid,
+          "This sends",
+        ).catch(() => null);
+        if (!short)
+          return { status: "unavailable", message: SIMULATION_UNAVAILABLE };
+        return failedSimulation(
+          { status: "failed", message: short.message, explained: true },
+          short,
+        );
+      }
       const reason = revertReason(error);
       // A sequence's failure is the SDK's line naming its call.
       const failure =
@@ -702,6 +708,13 @@ export async function reviewPlan(
       throw new ReviewLineError(
         "Choose a Relayr funding chain in the same network family as these destinations.",
       );
+    // Before the fee bound, which can take seconds: a wallet with nothing to pay with signs nothing.
+    await requireRelayrFunds(
+      relayrPaymentChains(members.map((member) => member.chainId)),
+      members.reduce((sum, { value }) => sum + (value ?? 0n), 0n),
+      account,
+      deps.clientFor,
+    );
     fees.set(round, {
       chainId,
       cap: await relayrFeeCap(
@@ -1814,10 +1827,22 @@ async function send(
                 from: account,
                 ...tx,
                 gas,
-              }).catch((error: unknown) => {
-                throw simulationFailure(
-                  `${labelOf(call, at)} cannot run on ${chainNameOf(client, sending.chainId)}: ${revertDetail(error)}`,
-                  error,
+              }).catch(async (error: unknown) => {
+                const short = isRevert(error)
+                  ? null
+                  : await shortfallLine(
+                      client,
+                      sending.chainId,
+                      account,
+                      sending.value ?? 0n,
+                      "This sends",
+                    );
+                throw (
+                  short ??
+                  simulationFailure(
+                    `${labelOf(call, at)} cannot run on ${chainNameOf(client, sending.chainId)}: ${revertDetail(error)}`,
+                    error,
+                  )
                 );
               }),
               // A Safe app signs the sent gas as safeTxGas; 0 makes a failed call revert.

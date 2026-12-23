@@ -188,13 +188,13 @@ describe("a plan's Relayr rounds", () => {
   it("simulates a relayed call's value as Relayr's, not the signer's", async () => {
     const { deps, chain } = relayrSetup();
     fakeRelayr(() => 1_000n);
-    // The signer holds 2 wei: its balance runs topped up by the call's value.
+    // The signer holds 6 wei: its balance runs topped up by the call's value.
     (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
-      async () => 2n,
+      async () => 6n,
     );
     chain.state.ethCall = (params) => {
       const override = params[2] as Record<string, { balance: Hex }>;
-      if (BigInt(override?.[ACCOUNT]?.balance ?? 0) === 7n) return "0x";
+      if (BigInt(override?.[ACCOUNT]?.balance ?? 0) === 11n) return "0x";
       throw Object.assign(new Error("reverted"), {
         code: 3,
         details: "insufficient funds for transfer",
@@ -218,6 +218,55 @@ describe("a plan's Relayr rounds", () => {
       deps,
     );
     await expect(prompts[0].simulation).resolves.toEqual({ status: "passed" });
+  });
+});
+
+describe("a plan's funds", () => {
+  const plan = (deps: Parameters<typeof reviewPlan>[1], value: bigint) =>
+    reviewPlan(
+      {
+        account: ACCOUNT,
+        calls: [
+          {
+            chainId: 10,
+            to: TERMINAL,
+            data: CALL.data,
+            gas: CALL.gas,
+            value,
+            relayrRound: "a",
+          },
+        ],
+      },
+      deps,
+    );
+
+  it("opens no review and asks Relayr nothing for a round no payment chain can pay for", async () => {
+    const { deps, chain } = relayrSetup();
+    const relayr = fakeRelayr(() => 1_000n);
+    const balance = vi.fn(async () => 5n);
+    (chain.client as unknown as Record<string, unknown>).getBalance = balance;
+    const prompts = reviewUi();
+    await expect(plan(deps, 5n)).rejects.toThrow(
+      /^Not enough ETH\. This needs more than /,
+    );
+    balance.mockResolvedValue(0n);
+    await expect(plan(deps, 0n)).rejects.toThrow(
+      /^No ETH to pay with\. Add ETH on /,
+    );
+    expect(prompts).toHaveLength(0);
+    expect(relayr.fetch).not.toHaveBeenCalled();
+  });
+
+  it("refuses nothing when a balance cannot be read", async () => {
+    const { deps, chain } = relayrSetup();
+    fakeRelayr(() => 1_000n);
+    (chain.client as unknown as Record<string, unknown>).getBalance = vi.fn(
+      async () => Promise.reject(new Error("RPC request failed")),
+    );
+    chain.state.ethCall = () => "0x";
+    const prompts = reviewUi();
+    await plan(deps, 0n);
+    expect(prompts).toHaveLength(1);
   });
 });
 

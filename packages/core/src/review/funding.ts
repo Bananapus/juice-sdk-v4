@@ -1,0 +1,138 @@
+import type { Address } from "viem";
+import { JB_CHAINS } from "../constants.js";
+import { ReviewLineError } from "./lineError.js";
+import { ethAmount } from "./transactionReview.js";
+
+/**
+ * Whether a wallet holds the ETH an action needs, read from its balance. A
+ * node's own "insufficient funds" answer is no evidence: a gateway may report
+ * every failed call in the same words. A balance that cannot be read is
+ * unknown, never zero, so it refuses nothing.
+ */
+
+type BalanceClient = {
+  getBalance(args: { address: Address }): Promise<bigint>;
+  chain?: { name?: string };
+};
+
+/** The order chains are named in. */
+const CHAIN_ORDER = [1, 8453, 42161, 10, 11155111, 84532, 421614, 11155420];
+
+/** The chain's name in a line the person reads, never only its id when core knows it. */
+export function chainNameOf(
+  client: { chain?: { name?: string } } | undefined,
+  chainId: number,
+): string {
+  return (
+    client?.chain?.name ??
+    JB_CHAINS[chainId as keyof typeof JB_CHAINS]?.name ??
+    `chain ${chainId}`
+  );
+}
+
+/** `account`'s ETH on `chainId`, or null when it cannot be read. */
+async function balanceOn(
+  chainId: number,
+  account: Address,
+  clientFor: (chainId: number) => BalanceClient,
+): Promise<{ balance: bigint; name: string } | null> {
+  try {
+    const client = clientFor(chainId);
+    const balance = await client.getBalance({ address: account });
+    return typeof balance === "bigint"
+      ? { balance, name: chainNameOf(client, chainId) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The line for `account` holding less than `amount` on the chain, or null when
+ * it holds enough or its balance cannot be read. `what` opens the amount:
+ * "This sends", "The payment is".
+ */
+export async function shortfallLine(
+  client: BalanceClient,
+  chainId: number,
+  account: Address,
+  amount: bigint,
+  what: string,
+): Promise<ReviewLineError | null> {
+  if (amount <= 0n) return null;
+  const held = await balanceOn(chainId, account, () => client);
+  if (!held || held.balance >= amount) return null;
+  return new ReviewLineError(
+    `Not enough ETH on ${held.name}. ${what} ${ethAmount(amount)} and this wallet holds ${ethAmount(held.balance)}.`,
+  );
+}
+
+function named(chainIds: readonly number[], names: Map<number, string>) {
+  const ordered = [...chainIds].sort(
+    (a, b) =>
+      (CHAIN_ORDER.indexOf(a) + 1 || 99) - (CHAIN_ORDER.indexOf(b) + 1 || 99),
+  );
+  return new Intl.ListFormat("en-US", { type: "disjunction" }).format(
+    ordered.map(
+      (chainId) => names.get(chainId) ?? chainNameOf(undefined, chainId),
+    ),
+  );
+}
+
+/**
+ * Refuses, before anything is signed, a Relayr round `account` cannot pay for
+ * on any of `paymentChains`. The payment is the calls' `value` plus a fee no
+ * one knows before the quote, so a wallet needs more than `value` on one
+ * chain, and some ETH even when the calls carry none. Refuses only when every
+ * chain's balance was read.
+ */
+export async function requireRelayrFunds(
+  paymentChains: readonly number[],
+  value: bigint,
+  account: Address,
+  clientFor: (chainId: number) => BalanceClient,
+): Promise<void> {
+  const read = await Promise.all(
+    paymentChains.map((chainId) => balanceOn(chainId, account, clientFor)),
+  );
+  if (!read.length || read.some((held) => held === null)) return;
+  const names = new Map(
+    paymentChains.map((chainId, index) => [chainId, read[index]!.name]),
+  );
+  const most = read.reduce((a, b) => (b!.balance > a!.balance ? b : a))!;
+  if (most.balance > value) return;
+  const chains = named(paymentChains, names);
+  throw new ReviewLineError(
+    most.balance === 0n
+      ? `No ETH to pay with. Add ETH on ${chains}, then try again.`
+      : value === 0n
+        ? `Not enough ETH to pay the network fee. Add ETH on ${chains}, then try again.`
+        : `Not enough ETH. This needs more than ${ethAmount(value)} on ${chains}, and this wallet's largest balance is ${ethAmount(most.balance)} on ${most.name}.`,
+  );
+}
+
+/**
+ * The chains of a Relayr quote's payments `account` is known not to hold the
+ * amount on: the choices to show as unavailable. Throws when that is every one
+ * of them, with the lowest cost and the largest balance.
+ */
+export async function unaffordableRelayrPayments(
+  payments: readonly { chain: number; amount: bigint }[],
+  account: Address,
+  clientFor: (chainId: number) => BalanceClient,
+): Promise<Set<number>> {
+  const read = await Promise.all(
+    payments.map(({ chain }) => balanceOn(chain, account, clientFor)),
+  );
+  const short = new Set(
+    payments.flatMap(({ chain, amount }, index) =>
+      read[index] && read[index].balance < amount ? [chain] : [],
+    ),
+  );
+  if (!payments.length || short.size < payments.length) return short;
+  const lowest = payments.reduce((a, b) => (b.amount < a.amount ? b : a));
+  const most = read.reduce((a, b) => (b!.balance > a!.balance ? b : a))!;
+  throw new ReviewLineError(
+    `Not enough ETH to pay. The lowest cost is ${ethAmount(lowest.amount)} on ${read[payments.indexOf(lowest)]!.name}, and this wallet's largest balance is ${ethAmount(most.balance)} on ${most.name}. Add ETH, then try again.`,
+  );
+}

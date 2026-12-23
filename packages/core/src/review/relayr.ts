@@ -24,6 +24,7 @@ import {
   ReviewLineError,
   WalletNotInvokedError,
 } from "./lineError.js";
+import { shortfallLine } from "./funding.js";
 import { isRevert, simulateStateChangingTransaction } from "./simulation.js";
 
 // Relayr runs a bundle of transactions on several chains for one prepaid
@@ -1258,7 +1259,8 @@ export async function simulateRelayrPayment(
     payment,
   }: {
     from: Address;
-    payment: Pick<RelayrPaymentDetails, "target" | "amount" | "calldata">;
+    payment: Pick<RelayrPaymentDetails, "target" | "amount" | "calldata"> &
+      Partial<Pick<RelayrPaymentDetails, "chainId">>;
   },
 ): Promise<void> {
   let result: Hex;
@@ -1272,16 +1274,29 @@ export async function simulateRelayrPayment(
     });
   } catch (cause) {
     if (!isDecodeError(cause)) {
-      const detail = nodeDetail(cause);
       if (isRevert(cause))
-        throw errorWithCause(`The Relayr payment would fail: ${detail}`, cause);
-      if (/^insufficient funds\b/i.test(detail))
-        throw withCause(
-          new ReviewLineError(
-            "Insufficient funds for the network fee payment.",
-          ),
+        throw errorWithCause(
+          `The Relayr payment would fail: ${nodeDetail(cause)}`,
           cause,
         );
+      // A node need not say why a payment it cannot fund failed: the balance does.
+      const short = await shortfallLine(
+        {
+          getBalance: async ({ address }) =>
+            BigInt(
+              await client.request({
+                method: "eth_getBalance",
+                params: [address, "latest"],
+              }),
+            ),
+          chain: (client as { chain?: { name?: string } }).chain,
+        },
+        payment.chainId ?? 0,
+        from,
+        payment.amount,
+        "The payment is",
+      );
+      if (short) throw withCause(short, cause);
     }
     throw withCause(new ReviewLineError(PAYMENT_CHECK_FAILED_LINE), cause);
   }
