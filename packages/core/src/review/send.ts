@@ -718,8 +718,12 @@ export async function reviewPlan(
       );
     // Before the fee bound, which can take seconds: a wallet with nothing to
     // pay with signs nothing. Only the round the plan opens with is held
-    // against today's balance: an earlier call can bring in a later round's ETH.
-    if (roundOf[0] === round)
+    // against today's balance: an earlier call can bring in a later round's
+    // ETH, and a call that waits for a block may be funded by then.
+    if (
+      roundOf[0] === round &&
+      calls.every((call) => call.simulationBlockNumber === undefined)
+    )
       await requireRelayrFunds(
         relayrPaymentChains(members.map((member) => member.chainId)),
         members.reduce((sum, { value }) => sum + (value ?? 0n), 0n),
@@ -1833,43 +1837,21 @@ async function send(
               ...(blockNumber === undefined ? {} : { blockNumber }),
             };
             const { gas } = run[step];
-            // A node need not say why a call it cannot fund failed: the
-            // balance does, unless the call waits for a block the balance
-            // read may predate.
-            let short: ReviewLineError | null = null;
-            const simulated = simulateStateChangingTransaction(client, {
-              from: account,
-              ...tx,
-              gas,
-            }).catch(async (error: unknown) => {
-              if (!isRevert(error) && blockNumber === undefined)
-                short = await shortfallLine(
-                  client,
-                  sending.chainId,
-                  account,
-                  sending.value ?? 0n,
-                  "This sends",
-                );
-              throw (
-                short ??
-                simulationFailure(
+            const [, estimate, found] = await Promise.all([
+              simulateStateChangingTransaction(client, {
+                from: account,
+                ...tx,
+                gas,
+              }).catch((error: unknown) => {
+                throw simulationFailure(
                   `${labelOf(call, at)} cannot run on ${chainNameOf(client, sending.chainId)}: ${revertDetail(error)}`,
                   error,
-                )
-              );
-            });
-            const [, estimate, found] = await Promise.all([
-              simulated,
+                );
+              }),
               // A Safe app signs the sent gas as safeTxGas; 0 makes a failed call revert.
               safe || gas !== undefined
                 ? undefined
-                : client
-                    .estimateGas({ account, ...tx })
-                    .catch(async (error: unknown) => {
-                      // A shortfall the simulation is still reading outranks this failure.
-                      await simulated.catch(() => undefined);
-                      throw short ?? error;
-                    }),
+                : client.estimateGas({ account, ...tx }),
               // A Safe app never proposes again a call its Safe already queued exactly.
               safe && hasSafeService(sending.chainId)
                 ? findPendingSafeAppProposal(
@@ -1882,7 +1864,23 @@ async function send(
                     adopting(snapshots[step].shown),
                   )
                 : null,
-            ]);
+            ]).catch(async (error: unknown) => {
+              // A node need not say why a call it cannot fund failed: the
+              // balance does, whichever check failed first. A revert keeps
+              // its own reason, and a call that waits for a block is left
+              // alone: the balance read may predate what funds it.
+              throw (
+                (isRevert(error) || blockNumber !== undefined
+                  ? null
+                  : await shortfallLine(
+                      client,
+                      sending.chainId,
+                      account,
+                      sending.value ?? 0n,
+                      "This sends",
+                    )) ?? error
+              );
+            });
             queued = found;
             return {
               ...sending,

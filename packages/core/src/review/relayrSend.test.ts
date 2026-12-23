@@ -265,6 +265,23 @@ describe("a plan's funds", () => {
     );
     chain.state.ethCall = () => "0x";
     const prompts = reviewUi();
+    // A call that waits for a block may be funded by then.
+    await reviewPlan(
+      {
+        account: ACCOUNT,
+        calls: [
+          {
+            chainId: 10,
+            to: TERMINAL,
+            data: CALL.data,
+            gas: CALL.gas,
+            relayrRound: "a",
+            simulationBlockNumber: 1n,
+          },
+        ],
+      },
+      deps,
+    );
     // A direct call first can bring in the ETH the round is paid with.
     await reviewPlan(
       {
@@ -282,7 +299,7 @@ describe("a plan's funds", () => {
       },
       deps,
     );
-    expect(prompts).toHaveLength(1);
+    expect(prompts).toHaveLength(2);
   });
 
   it("refuses nothing when a balance cannot be read", async () => {

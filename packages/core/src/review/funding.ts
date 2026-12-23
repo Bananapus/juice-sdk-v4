@@ -2,6 +2,7 @@ import type { Address } from "viem";
 import { JB_CHAINS } from "../constants.js";
 import { ReviewLineError } from "./lineError.js";
 import { ethAmount } from "./transactionReview.js";
+import { formatEther } from "viem";
 
 /**
  * Whether a wallet holds the ETH an action needs, read from its balance. A
@@ -9,6 +10,14 @@ import { ethAmount } from "./transactionReview.js";
  * every failed call in the same words. A balance that cannot be read is
  * unknown, never zero, so it refuses nothing.
  */
+
+/** Two amounts to tell apart: rounded as elsewhere, or exact when rounding makes them read alike. */
+function apart(a: bigint, b: bigint): [string, string] {
+  const rounded: [string, string] = [ethAmount(a), ethAmount(b)];
+  return a === b || rounded[0] !== rounded[1]
+    ? rounded
+    : [`${formatEther(a)} ETH`, `${formatEther(b)} ETH`];
+}
 
 type BalanceClient = {
   getBalance(args: { address: Address }): Promise<bigint>;
@@ -62,8 +71,9 @@ export async function shortfallLine(
   if (amount <= 0n) return null;
   const held = await balanceOn(chainId, account, () => client);
   if (!held || held.balance >= amount) return null;
+  const [needs, holds] = apart(amount, held.balance);
   return new ReviewLineError(
-    `Not enough ETH on ${held.name}. ${what} ${ethAmount(amount)} and this wallet holds ${ethAmount(held.balance)}.`,
+    `Not enough ETH on ${held.name}. ${what} ${needs} and this wallet holds ${holds}.`,
   );
 }
 
@@ -102,12 +112,13 @@ export async function requireRelayrFunds(
   const most = read.reduce((a, b) => (b!.balance > a!.balance ? b : a))!;
   if (most.balance > value) return;
   const chains = named(paymentChains, names);
+  const [needs, holds] = apart(value, most.balance);
   throw new ReviewLineError(
     most.balance === 0n
       ? `No ETH to pay with. Add ETH on ${chains}, then try again.`
       : value === 0n
         ? `Not enough ETH to pay the network fee. Add ETH on ${chains}, then try again.`
-        : `Not enough ETH. This needs more than ${ethAmount(value)} on ${chains}, and this wallet's largest balance is ${ethAmount(most.balance)} on ${most.name}.`,
+        : `Not enough ETH. This needs more than ${needs} on ${chains}, and this wallet's largest balance is ${holds} on ${most.name}.`,
   );
 }
 
@@ -132,7 +143,8 @@ export async function unaffordableRelayrPayments(
   if (!payments.length || short.size < payments.length) return short;
   const lowest = payments.reduce((a, b) => (b.amount < a.amount ? b : a));
   const most = read.reduce((a, b) => (b!.balance > a!.balance ? b : a))!;
+  const [costs, holds] = apart(lowest.amount, most.balance);
   throw new ReviewLineError(
-    `Not enough ETH to pay. The lowest cost is ${ethAmount(lowest.amount)} on ${read[payments.indexOf(lowest)]!.name}, and this wallet's largest balance is ${ethAmount(most.balance)} on ${most.name}. Add ETH, then try again.`,
+    `Not enough ETH to pay. The lowest cost is ${costs} on ${read[payments.indexOf(lowest)]!.name}, and this wallet's largest balance is ${holds} on ${most.name}. Add ETH, then try again.`,
   );
 }
