@@ -552,8 +552,8 @@ async function reviewSimulation(
     } catch (error) {
       if (!isRevert(error)) {
         // A node need not say why a call it cannot fund failed: the balance
-        // does. Only the first call's value counts: an earlier call can bring
-        // in the ETH a later one sends. A call that waits for a block is left
+        // does. Only the action's first call counts: an earlier call, on this
+        // chain or another, can bring in the ETH a later one sends. A call that waits for a block is left
         // alone: the balance read may predate what funds it. So is a plan's
         // call: it may be a request Relayr's payment funds from another chain.
         const short = await Promise.resolve()
@@ -562,7 +562,7 @@ async function reviewSimulation(
               clientFor(chainId),
               chainId,
               fromOf(steps[0]),
-              funded || blocks[steps[0]] !== undefined
+              funded || steps[0] !== 0 || blocks[steps[0]] !== undefined
                 ? 0n
                 : (sent[steps[0]].value ?? 0n),
               "This sends",
@@ -1871,10 +1871,11 @@ async function send(
             ]).catch(async (error: unknown) => {
               // A node need not say why a call it cannot fund failed: the
               // balance does, whichever check failed first. A revert keeps
-              // its own reason, and a call that waits for a block is left
-              // alone: the balance read may predate what funds it.
+              // its own reason, a Safe app's failure may be its queue's, and
+              // a call that waits for a block is left alone: the balance read
+              // may predate what funds it.
               throw (
-                (isRevert(error) || blockNumber !== undefined
+                (isRevert(error) || safe || blockNumber !== undefined
                   ? null
                   : await shortfallLine(
                       client,
